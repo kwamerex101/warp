@@ -639,6 +639,7 @@ fn requires_post_onboarding_login(
     warp_drive_enabled: bool,
 ) -> bool {
     !is_logged_in
+        && !FeatureFlag::LocalOnlyNoAccount.is_enabled()
         && (FeatureFlag::AccountFirstOnboarding.is_enabled() || ai_enabled || warp_drive_enabled)
 }
 

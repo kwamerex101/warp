@@ -1644,6 +1644,10 @@ impl UserWorkspaces {
 
     /// Returns whether codebase context is enabled across all of the user's teams.
     pub fn is_codebase_context_enabled(&self, app: &AppContext) -> bool {
+        // Indexing builds embeddings on Warp's server, which the local-only build has none of.
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            return false;
+        }
         let ai_globally_enabled = AISettings::as_ref(app).is_any_ai_enabled(app);
         match self.teams_allow_codebase_context() {
             AdminEnablementSetting::Enable => ai_globally_enabled,

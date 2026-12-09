@@ -234,6 +234,13 @@ impl ResponseStreamId {
         Self(format!("{}-{}", init_event.request_id, Uuid::new_v4()))
     }
 
+    /// An ID no response stream has, for an event about a request whose stream is opened
+    /// elsewhere, such as a prompt handed to a local agent.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn unassigned() -> Self {
+        Self(Uuid::new_v4().to_string())
+    }
+
     #[cfg(test)]
     pub fn new_for_test() -> Self {
         Self(Uuid::new_v4().to_string())

@@ -578,3 +578,150 @@ fn progress_reports_terminal_path_uses_three_dot_variant() {
         }
     });
 }
+
+fn add_local_only_model(app: &mut App) -> ModelHandle<OnboardingStateModel> {
+    // The flag must be on before construction: `new` reads it.
+    app.update(MockTelemetryContextProvider::register);
+    add_model(app)
+}
+
+#[test]
+fn local_only_agent_path_skips_warp_ai_slides() {
+    let _local_only = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    App::test((), |mut app| async move {
+        let model = add_local_only_model(&mut app);
+
+        for expected in [
+            OnboardingStep::Intention,
+            OnboardingStep::ThirdParty,
+            OnboardingStep::Customize,
+            OnboardingStep::ThemePicker,
+        ] {
+            model.update(&mut app, |model, ctx| model.next(ctx));
+            assert_eq!(step(&app, &model), expected);
+        }
+
+        for expected in [
+            OnboardingStep::Customize,
+            OnboardingStep::ThirdParty,
+            OnboardingStep::Intention,
+            OnboardingStep::Intro,
+        ] {
+            model.update(&mut app, |model, ctx| model.back(ctx));
+            assert_eq!(step(&app, &model), expected);
+        }
+    });
+}
+
+#[test]
+fn local_only_terminal_path_is_unchanged() {
+    let _local_only = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    App::test((), |mut app| async move {
+        let model = add_local_only_model(&mut app);
+        model.update(&mut app, |model, ctx| {
+            model.next(ctx); // Intro -> Intention
+            model.set_intention_terminal(ctx);
+        });
+        for expected in [OnboardingStep::Customize, OnboardingStep::ThemePicker] {
+            model.update(&mut app, |model, ctx| model.next(ctx));
+            assert_eq!(step(&app, &model), expected);
+        }
+        for expected in [OnboardingStep::Customize, OnboardingStep::Intention] {
+            model.update(&mut app, |model, ctx| model.back(ctx));
+            assert_eq!(step(&app, &model), expected);
+        }
+        let terminal_dots = [
+            (OnboardingStep::Intention, (0, 3)),
+            (OnboardingStep::Customize, (1, 3)),
+            (OnboardingStep::ThemePicker, (2, 3)),
+        ];
+        for (target, expected) in terminal_dots {
+            model.update(&mut app, |model, ctx| model.set_step(target, ctx));
+            let progress = model.read(&app, |model, _| model.progress());
+            assert_eq!(progress, expected, "unexpected dots for {target:?}");
+        }
+    });
+}
+
+#[test]
+fn local_only_progress_has_four_dots_for_agent_path() {
+    let _local_only = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    App::test((), |mut app| async move {
+        let model = add_local_only_model(&mut app);
+        let cases = [
+            (OnboardingStep::Intro, (0, 4)),
+            (OnboardingStep::Intention, (0, 4)),
+            (OnboardingStep::ThirdParty, (1, 4)),
+            (OnboardingStep::Customize, (2, 4)),
+            (OnboardingStep::ThemePicker, (3, 4)),
+        ];
+        for (target, expected) in cases {
+            model.update(&mut app, |model, ctx| model.set_step(target, ctx));
+            let progress = model.read(&app, |model, _| model.progress());
+            assert_eq!(progress, expected, "unexpected dots for {target:?}");
+        }
+    });
+}
+
+#[test]
+fn local_only_pins_ai_setup_choice_to_third_party() {
+    let _local_only = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    App::test((), |mut app| async move {
+        let model = add_local_only_model(&mut app);
+        model.read(&app, |model, _| {
+            assert_eq!(model.ai_setup_choice(), AiSetupChoice::ThirdParty);
+        });
+
+        model.update(&mut app, |model, ctx| {
+            model.set_ai_setup_choice(AiSetupChoice::WarpAgent, ctx);
+            model.set_disable_oz(false, ctx);
+        });
+        model.read(&app, |model, _| {
+            assert_eq!(model.ai_setup_choice(), AiSetupChoice::ThirdParty);
+        });
+
+        // Stray Warp AI plan steps funnel forward to ThirdParty.
+        for stray in [
+            OnboardingStep::AiSetup,
+            OnboardingStep::Agent,
+            OnboardingStep::AiAccess,
+        ] {
+            model.update(&mut app, |model, ctx| {
+                model.set_step(stray, ctx);
+                model.next(ctx);
+            });
+            assert_eq!(step(&app, &model), OnboardingStep::ThirdParty);
+        }
+    });
+}
+
+#[test]
+fn local_only_cancel_no_ai_routes_to_third_party() {
+    let _local_only = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    App::test((), |mut app| async move {
+        let model = add_local_only_model(&mut app);
+        model.update(&mut app, |model, ctx| {
+            model.next(ctx); // Intro -> Intention
+            model.set_intention_terminal(ctx);
+            model.request_no_ai_confirmation(NoAiConfirmationSource::Intention, ctx);
+            model.cancel_no_ai(ctx);
+        });
+        assert_eq!(step(&app, &model), OnboardingStep::ThirdParty);
+    });
+}
+
+#[test]
+fn flag_off_agent_path_still_routes_to_ai_setup() {
+    let _local_only = FeatureFlag::LocalOnlyNoAccount.override_enabled(false);
+    App::test((), |mut app| async move {
+        let model = add_test_model(&mut app);
+        model.update(&mut app, |model, ctx| {
+            model.next(ctx); // Intro -> Intention
+            model.next(ctx); // Intention -> AiSetup
+        });
+        assert_eq!(step(&app, &model), OnboardingStep::AiSetup);
+        model.read(&app, |model, _| {
+            assert_eq!(model.ai_setup_choice(), AiSetupChoice::WarpAgent);
+        });
+    });
+}

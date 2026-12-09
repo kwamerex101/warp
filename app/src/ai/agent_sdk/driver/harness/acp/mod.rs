@@ -18,9 +18,11 @@
 mod attachments;
 mod bridge;
 mod cli_transcript;
+mod codex_exec_shim;
 mod connection;
 mod inbox;
 mod launch;
+mod local;
 mod manifest;
 mod mapping;
 mod mcp_projection;
@@ -42,8 +44,12 @@ use anyhow::{Context as _, Result, anyhow};
 use async_trait::async_trait;
 pub(crate) use bridge::run_bridge;
 use cloud_object_models::{HarnessModelConfig, JSONTransportType};
+pub(crate) use codex_exec_shim::{
+    CodexExecConfig, CodexSandbox, resolve_codex_program, run_codex_exec_agent,
+};
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, future, pin_mut, select};
+pub(crate) use local::{LocalAcpSession, LocalAgentLaunch};
 use parking_lot::Mutex;
 use prost::Message as _;
 use serde_json::Value;
@@ -1579,7 +1585,16 @@ struct AgentRequestContext {
     escape_char: EscapeChar,
 }
 
-impl AgentRequestContext {
+/// Evaluates the agent's requests against Warp's permission policy for the conversation its turns
+/// render into. The driver reaches the controller through its terminal; the local GUI session
+/// reaches it directly.
+#[async_trait]
+trait PolicyEvaluator: Send + Sync {
+    async fn evaluate(&self, request: PolicyRequest) -> Result<PolicyDecision, RpcError>;
+}
+
+#[async_trait]
+impl PolicyEvaluator for AgentRequestContext {
     async fn evaluate(&self, request: PolicyRequest) -> Result<PolicyDecision, RpcError> {
         let terminal_driver = self.terminal_driver.clone();
         let escape_char = self.escape_char;
@@ -1597,16 +1612,16 @@ impl AgentRequestContext {
 /// Answers the requests an ACP agent may make of its client. Runs on the connection's read
 /// loop (a background runtime thread), so file system work is moved to blocking threads to keep
 /// protocol reads flowing.
-fn agent_request_handler(context: Arc<AgentRequestContext>) -> connection::AgentRequestHandler {
+fn agent_request_handler(context: Arc<dyn PolicyEvaluator>) -> connection::AgentRequestHandler {
     Arc::new(move |method, params| {
         let context = context.clone();
         match method {
             protocol::METHOD_REQUEST_PERMISSION => {
-                async move { answer_permission_request(&context, params).await }.boxed()
+                async move { answer_permission_request(context.as_ref(), params).await }.boxed()
             }
             protocol::METHOD_FS_READ_TEXT_FILE => blocking(move || read_text_file(params)).boxed(),
             protocol::METHOD_FS_WRITE_TEXT_FILE => {
-                async move { write_text_file(&context, params).await }.boxed()
+                async move { write_text_file(context.as_ref(), params).await }.boxed()
             }
             other => future::ready(Err(RpcError::method_not_found(other))).boxed(),
         }
@@ -1624,7 +1639,7 @@ async fn blocking(
 /// Grants the request with the broadest "allow" option unless Warp's permission policy refuses
 /// it outright (see [`policy`]), in which case the narrowest "reject" option is chosen.
 async fn answer_permission_request(
-    context: &AgentRequestContext,
+    context: &dyn PolicyEvaluator,
     params: Value,
 ) -> Result<Value, RpcError> {
     let params: RequestPermissionParams =
@@ -1704,7 +1719,7 @@ fn read_text_file(params: Value) -> Result<Value, RpcError> {
     serde_json::to_value(ReadTextFileResponse { content }).map_err(RpcError::internal)
 }
 
-async fn write_text_file(context: &AgentRequestContext, params: Value) -> Result<Value, RpcError> {
+async fn write_text_file(context: &dyn PolicyEvaluator, params: Value) -> Result<Value, RpcError> {
     let params: WriteTextFileParams = serde_json::from_value(params).map_err(RpcError::internal)?;
     if let PolicyDecision::Deny { reason } =
         context.evaluate(PolicyRequest::write(&params.path)).await?

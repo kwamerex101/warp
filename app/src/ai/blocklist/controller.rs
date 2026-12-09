@@ -7,6 +7,8 @@
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub(crate) mod external_harness;
 pub mod input_context;
+#[cfg(not(target_family = "wasm"))]
+mod local_agent;
 mod pending_response_streams;
 pub mod response_stream;
 pub(super) mod shared_session;
@@ -368,6 +370,10 @@ pub struct BlocklistAIController {
     /// harness driving it instead of interrupting the terminal.
     external_harness_cancel_sink:
         Option<async_channel::Sender<external_harness::ExternalHarnessCancel>>,
+    /// The backend of the local agent session last started on this pane, which owns the sinks
+    /// above while they are live. Only set when `FeatureFlag::LocalOnlyNoAccount` is enabled.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    local_agent_backend: Option<crate::settings::LocalAgentBackend>,
 
     /// Ambient agent task ID attached to this controller. This is a property of the controller, and not an individual
     /// conversation, because the ambient agent task driver owns the entire Warp window working on a task, and any
@@ -801,6 +807,7 @@ impl BlocklistAIController {
             native_prompt_conversation_id: None,
             external_harness_prompt_sink: None,
             external_harness_cancel_sink: None,
+            local_agent_backend: None,
             ambient_agent_task_id: None,
             attachments_download_dir: None,
             pending_auto_resume_handles: HashMap::new(),
@@ -845,6 +852,16 @@ impl BlocklistAIController {
                 task_id,
             } => (conversation_id, task_id),
         };
+
+        // The personal local-only build has no Warp server: prompts go to the local CLI agent.
+        #[cfg(not(target_family = "wasm"))]
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled()
+            && let Some(prompt) =
+                self.local_agent_prompt(&query, input_query.queued_query_id, conversation_id, ctx)
+        {
+            self.send_query_to_local_agent(prompt, conversation_id, is_queued_prompt, ctx);
+            return;
+        }
 
         // Drain any queued passive suggestion results for this conversation
         // *before* cancelling progress, since cancel_conversation_progress

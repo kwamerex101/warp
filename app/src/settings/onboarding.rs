@@ -3,6 +3,7 @@ use onboarding::slides::{AgentAutonomy, AgentDevelopmentSettings};
 use onboarding::{SelectedSettings, SessionDefault, UICustomizationSettings};
 use settings::Setting as _;
 use warp_errors::report_if_error;
+use warp_features::FeatureFlag;
 use warpui::{AppContext, SingletonEntity as _};
 
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
@@ -24,7 +25,9 @@ pub(crate) fn apply_account_first_onboarding_settings(
     // including standard-free accounts with no included Warp credits. Skipping
     // account creation is the only outcome that leaves Agent disabled.
     let is_ai_enabled = match account_class {
-        None => false,
+        // The personal local-only build never has an account; agents run on
+        // local CLIs, so AI stays on.
+        None => FeatureFlag::LocalOnlyNoAccount.is_enabled(),
         Some(
             FtueAccountClass::Paid | FtueAccountClass::FreeIcp | FtueAccountClass::FreeStandard,
         ) => true,
@@ -105,7 +108,9 @@ pub(crate) fn apply_onboarding_settings(
             // on a Warp account, so AI is only enabled once they have one.
             // Skipping login leaves AI off even for agent intent (including the
             // bring-your-own-agents `disable_oz` path).
-            has_account
+            // The personal local-only build never has an account; agents run
+            // on local CLIs, so AI stays on.
+            has_account || FeatureFlag::LocalOnlyNoAccount.is_enabled()
         }
         SelectedSettings::Terminal {
             ui_customization,
@@ -127,7 +132,7 @@ pub(crate) fn apply_onboarding_settings(
                         .set_value(*show_agent_notifications, ctx)
                 );
             });
-            false
+            FeatureFlag::LocalOnlyNoAccount.is_enabled()
         }
     };
 

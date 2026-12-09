@@ -100,6 +100,58 @@ impl Entity for FocusedTerminalInfo {
 
 impl SingletonEntity for FocusedTerminalInfo {}
 
+/// Which local CLI runs agent conversations in the personal
+/// `LocalOnlyNoAccount` build.
+#[derive(
+    Default,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialEq,
+    Eq,
+    Copy,
+    Clone,
+    EnumIter,
+    schemars::JsonSchema,
+    settings_value::SettingsValue,
+)]
+#[schemars(
+    description = "Local CLI that runs agent conversations.",
+    rename_all = "snake_case"
+)]
+pub enum LocalAgentBackend {
+    /// The local Claude Code CLI.
+    #[default]
+    #[schemars(description = "Claude Code.")]
+    Claude,
+    /// The local Codex CLI.
+    #[schemars(description = "Codex.")]
+    Codex,
+}
+
+impl LocalAgentBackend {
+    pub const ALL: [LocalAgentBackend; 2] = [LocalAgentBackend::Claude, LocalAgentBackend::Codex];
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            LocalAgentBackend::Claude => "Claude Code",
+            LocalAgentBackend::Codex => "Codex",
+        }
+    }
+}
+
+settings::macros::implement_setting_for_enum!(
+    LocalAgentBackend,
+    AISettings,
+    SupportedPlatforms::DESKTOP,
+    // Local CLI availability is per machine.
+    SyncToCloud::Never,
+    surface: settings::SettingSurfaces::GUI,
+    private: false,
+    toml_path: "agents.third_party.local_agent_backend",
+    description: "The local CLI that runs agent conversations: Claude Code or Codex.",
+);
+
 #[derive(
     Default,
     Debug,
@@ -1232,6 +1284,8 @@ define_settings_group!(AISettings, settings: [
         toml_path: "agents.warp_agent.is_any_ai_enabled",
         description: "Controls whether all AI features are enabled.",
     },
+    // Which local CLI runs agent conversations (`LocalOnlyNoAccount` builds only).
+    local_agent_backend: LocalAgentBackend,
     // This field should not be referenced directly to lookup active AI enablement -- use the
     // `is_active_ai_enabled()` getter.
     is_active_ai_enabled_internal: IsActiveAIEnabled {
@@ -2275,10 +2329,13 @@ impl AISettings {
     }
 
     pub fn is_any_ai_enabled(&self, app: &AppContext) -> bool {
-        // Disable AI for anonymous and logged-out users.
-        let is_anonymous_or_logged_out = AuthStateProvider::as_ref(app)
-            .get()
-            .is_anonymous_or_logged_out();
+        // Disable AI for anonymous and logged-out users, except in the
+        // personal local-only build, where agents run on local CLIs and
+        // nobody signs in.
+        let is_anonymous_or_logged_out = !FeatureFlag::LocalOnlyNoAccount.is_enabled()
+            && AuthStateProvider::as_ref(app)
+                .get()
+                .is_anonymous_or_logged_out();
 
         *self.is_any_ai_enabled
             && !is_anonymous_or_logged_out
@@ -2349,8 +2406,29 @@ impl AISettings {
             .cloned()
     }
 
+    /// The local CLI that runs agent conversations. Only meaningful when
+    /// `FeatureFlag::LocalOnlyNoAccount` is enabled.
+    pub fn local_agent_backend(&self) -> LocalAgentBackend {
+        *self.local_agent_backend.value()
+    }
+
+    /// Whether the Warp AI server is unreachable by design (the personal
+    /// local-only build). Features that call it are forced off.
+    fn is_warp_ai_server_unavailable() -> bool {
+        FeatureFlag::LocalOnlyNoAccount.is_enabled()
+    }
+
+    /// Whether AI command search (a natural-language query turned into shell commands) is
+    /// available. It calls the Warp AI server.
+    pub fn is_ai_command_search_enabled(&self, app: &warpui::AppContext) -> bool {
+        !Self::is_warp_ai_server_unavailable() && self.is_any_ai_enabled(app)
+    }
+
     pub fn is_active_ai_enabled(&self, app: &warpui::AppContext) -> bool {
-        self.is_any_ai_enabled(app)
+        // Active AI (prompt/rule/code suggestions, autosuggestions, block
+        // titles, git autogen) all call the Warp AI server.
+        !Self::is_warp_ai_server_unavailable()
+            && self.is_any_ai_enabled(app)
             && *self.is_active_ai_enabled_internal
             && AppExecutionMode::as_ref(app).allows_active_ai()
     }
@@ -2386,6 +2464,7 @@ impl AISettings {
     pub fn is_voice_input_enabled(&self, app: &warpui::AppContext) -> bool {
         // Voice input is conditionally-compiled because it requires additional dependencies on some platforms.
         cfg!(feature = "voice_input")
+            && !Self::is_warp_ai_server_unavailable()
             && self.is_any_ai_enabled(app)
             && *self.voice_input_enabled_internal
     }
@@ -2414,11 +2493,15 @@ impl AISettings {
     }
 
     pub fn is_memory_enabled(&self, app: &warpui::AppContext) -> bool {
-        self.is_any_ai_enabled(app) && *self.memory_enabled
+        !Self::is_warp_ai_server_unavailable()
+            && self.is_any_ai_enabled(app)
+            && *self.memory_enabled
     }
 
     pub fn is_warp_drive_context_enabled(&self, app: &warpui::AppContext) -> bool {
-        self.is_any_ai_enabled(app) && *self.warp_drive_context_enabled
+        !Self::is_warp_ai_server_unavailable()
+            && self.is_any_ai_enabled(app)
+            && *self.warp_drive_context_enabled
     }
 
     pub fn is_file_based_mcp_enabled(&self, app: &warpui::AppContext) -> bool {
@@ -2437,14 +2520,17 @@ impl AISettings {
     }
 
     pub fn is_orchestration_enabled(&self, app: &warpui::AppContext) -> bool {
-        self.is_any_ai_enabled(app)
+        !Self::is_warp_ai_server_unavailable() && self.is_any_ai_enabled(app)
     }
 
     /// Returns true when local-to-cloud handoff is effectively enabled.
     /// False when the user/org has disabled it, cloud conversations are off,
     /// or AI is globally off.
     pub fn is_cloud_handoff_enabled(&self, app: &warpui::AppContext) -> bool {
-        if !self.is_any_ai_enabled(app) || *self.should_force_disable_cloud_handoff {
+        if Self::is_warp_ai_server_unavailable()
+            || !self.is_any_ai_enabled(app)
+            || *self.should_force_disable_cloud_handoff
+        {
             return false;
         }
         if !FeatureFlag::OzHandoff.is_enabled()

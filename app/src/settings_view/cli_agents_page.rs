@@ -36,12 +36,16 @@ use super::settings_page::{
     SettingsPageMeta, SettingsPageViewHandle, SettingsWidget, ToggleState, build_toggle_element,
     render_body_item_label,
 };
+use super::visual_options::{
+    CardOption, CardPicker, agent_backend_illustration, render_card_picker_row, selected_index,
+};
 use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
 use crate::TelemetryEvent;
 use crate::ai::blocklist::agent_view::agent_input_footer::editor::{
     AgentToolbarEditorMode, AgentToolbarInlineEditor,
 };
 use crate::menu::{MenuItem, MenuItemFields};
+use crate::settings::ai::LocalAgentBackend;
 use crate::settings::{
     AISettings, AISettingsChangedEvent, AutoDismissRichInputAfterSubmit,
     AutoOpenRichInputOnCLIAgentStart, AutoToggleRichInput, ShouldRenderCLIAgentToolbar,
@@ -126,7 +130,12 @@ impl CLIAgentsPageView {
     }
 
     fn build_page() -> PageType<Self> {
-        let widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
+        let mut widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![];
+        // The backend is fixed for the process, so gate it at build time.
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            widgets.push(Box::new(LocalAgentBackendWidget::default()));
+        }
+        widgets.extend::<Vec<Box<dyn SettingsWidget<View = Self>>>>(vec![
             Box::new(CLIAgentWidget::default()),
             Box::new(CLIAgentAutoToggleRichInputWidget::default()),
             Box::new(CLIAgentAutoOpenRichInputWidget::default()),
@@ -134,7 +143,7 @@ impl CLIAgentsPageView {
             Box::new(CLIAgentSubmitRichInputWidget::default()),
             Box::new(CLIAgentCommandsWidget),
             Box::new(CLIAgentToolbarLayoutWidget),
-        ];
+        ]);
         PageType::new_uncategorized(widgets, Some(PageTitle::new(PAGE_TITLE)))
     }
 
@@ -239,6 +248,7 @@ pub enum CLIAgentsPageAction {
     ToggleAutoOpenRichInputOnCLIAgentStart,
     ToggleAutoDismissRichInputAfterSubmit,
     ToggleSubmitRichInputOnCtrlEnter,
+    SetLocalAgentBackend(LocalAgentBackend),
     RemoveCLIAgentToolbarEnabledCommand(String),
     SetCLIAgentForCommand {
         pattern: String,
@@ -300,6 +310,12 @@ impl TypedActionView for CLIAgentsPageView {
             CLIAgentsPageAction::ToggleSubmitRichInputOnCtrlEnter => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
                     report_if_error!(settings.submit_on_ctrl_enter.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            CLIAgentsPageAction::SetLocalAgentBackend(backend) => {
+                AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.local_agent_backend.set_value(*backend, ctx));
                 });
                 ctx.notify();
             }
@@ -479,6 +495,58 @@ fn should_render_cli_agent_detail(app: &AppContext) -> bool {
 
 fn should_render_cli_agent_rich_input(app: &AppContext) -> bool {
     should_render_cli_agent_detail(app) && FeatureFlag::CLIAgentRichInput.is_enabled()
+}
+
+/// Picks which local CLI runs agent conversations. Only added to the page
+/// under `FeatureFlag::LocalOnlyNoAccount`.
+#[derive(Default)]
+struct LocalAgentBackendWidget {
+    cards: CardPicker<2>,
+}
+
+impl SettingsWidget for LocalAgentBackendWidget {
+    type View = CLIAgentsPageView;
+
+    fn search_terms(&self) -> &str {
+        "agent backend local claude code codex cli run agent conversations"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let current_backend = AISettings::as_ref(app).local_agent_backend();
+        let options = LocalAgentBackend::ALL
+            .into_iter()
+            .map(|backend| {
+                CardOption::new(
+                    backend.display_name(),
+                    agent_backend_illustration(appearance.theme(), backend),
+                    CLIAgentsPageAction::SetLocalAgentBackend(backend),
+                )
+            })
+            .collect();
+        render_card_picker_row(
+            render_body_item_label::<CLIAgentsPageAction>(
+                "Agent backend".into(),
+                None,
+                None,
+                LocalOnlyIconState::Hidden,
+                ToggleState::Enabled,
+                appearance,
+            ),
+            Some("Runs agent conversations on your local Claude Code or Codex CLI."),
+            self.cards.render(
+                options,
+                selected_index(&LocalAgentBackend::ALL, &current_backend),
+                true,
+                appearance,
+            ),
+            appearance,
+        )
+    }
 }
 
 #[derive(Default)]

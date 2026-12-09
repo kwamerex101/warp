@@ -1,0 +1,62 @@
+#!/bin/bash
+#
+# Signs the locally built WarpOss.app on an APFS volume and installs it in
+# /Applications. Signing in place fails on ExFAT, which adds `._*` files that
+# codesign rejects. The previously installed copy goes to the Trash.
+#
+# Usage: script/macos/install_local_oss [--reset-state]
+#   --reset-state  also moves WarpOss settings and data to the Trash, so the
+#                  next launch starts from first-run onboarding.
+
+set -euo pipefail
+
+BUILT_APP="target/aarch64-apple-darwin/release-lto/bundle/osx/WarpOss.app"
+STAGING_DIR="/Volumes/Agent Storage/Tmp/Claude/warposs-sign"
+SIGNING_CERT="${SIGNING_CERT:-DCC38A6CE6D9E56D03711E9740C9579C70DFEE25}"
+RESET_STATE=false
+if [[ "${1:-}" == "--reset-state" ]]; then
+    RESET_STATE=true
+fi
+
+trash() {
+    osascript -e "tell application \"Finder\" to delete POSIX file \"$1\"" >/dev/null
+}
+
+[[ -d "$BUILT_APP" ]] || { echo "No build at $BUILT_APP" >&2; exit 1; }
+
+rm -rf "$STAGING_DIR"
+mkdir -p "$STAGING_DIR"
+ditto --norsrc --noextattr "$BUILT_APP" "$STAGING_DIR/WarpOss.app"
+find "$STAGING_DIR/WarpOss.app" -name '._*' -delete
+xattr -cr "$STAGING_DIR/WarpOss.app"
+codesign --force --deep --options runtime --sign "$SIGNING_CERT" \
+    --entitlements script/Debug-Entitlements.plist "$STAGING_DIR/WarpOss.app"
+codesign --verify --deep --strict "$STAGING_DIR/WarpOss.app"
+
+if pgrep -x warp-oss >/dev/null; then
+    osascript -e 'tell application id "dev.warp.WarpOss" to quit' || true
+    for _ in $(seq 1 20); do pgrep -x warp-oss >/dev/null || break; sleep 0.5; done
+    if pgrep -x warp-oss >/dev/null; then
+        echo "WarpOss is still running; quit it and run this again." >&2
+        exit 1
+    fi
+fi
+
+if [[ -d /Applications/WarpOss.app ]]; then
+    trash /Applications/WarpOss.app
+fi
+
+if $RESET_STATE; then
+    for path in "$HOME/.warp-oss" \
+        "$HOME/Library/Application Support/dev.warp.WarpOss" \
+        "$HOME/Library/Preferences/dev.warp.WarpOss.plist"; do
+        if [[ -e "$path" ]]; then
+            trash "$path"
+        fi
+    done
+    defaults delete dev.warp.WarpOss >/dev/null 2>&1 || true
+fi
+
+ditto "$STAGING_DIR/WarpOss.app" /Applications/WarpOss.app
+codesign --verify --deep --strict /Applications/WarpOss.app
+echo "Installed /Applications/WarpOss.app"

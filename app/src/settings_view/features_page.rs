@@ -47,6 +47,10 @@ use super::settings_page::{
     build_toggle_element, render_body_item, render_body_item_label, render_dropdown_item,
     render_dropdown_item_label, render_local_only_icon,
 };
+use super::visual_options::{
+    CardOption, CardPicker, MAX_SESSION_MODE_CARDS, render_card_picker_row, selected_index,
+    session_mode_card_options, session_mode_illustration, visual_settings_enabled,
+};
 use super::{
     DisplayCount, SettingsAction, SettingsSection, ToggleSettingActionPair, features, flags,
     render_beta_chip,
@@ -7445,7 +7449,54 @@ impl SettingsWidget for NewTabPlacementWidget {
 }
 
 #[derive(Default)]
-struct DefaultSessionModeWidget {}
+struct DefaultSessionModeWidget {
+    cards: CardPicker<MAX_SESSION_MODE_CARDS>,
+}
+
+impl DefaultSessionModeWidget {
+    /// The dropdown also lists loaded tab configs, which cards can't represent.
+    fn has_tab_configs(app: &AppContext) -> bool {
+        WarpConfig::as_ref(app)
+            .tab_configs()
+            .iter()
+            .any(|config| config.source_path.is_some())
+    }
+
+    fn render_cards(
+        &self,
+        label: Box<dyn Element>,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let modes = session_mode_card_options(
+            FeatureFlag::AgentView.is_enabled() && FeatureFlag::CloudMode.is_enabled(),
+            FeatureFlag::LocalDockerSandbox.is_enabled(),
+        );
+        let ai_settings = AISettings::as_ref(app);
+        let selected = selected_index(&modes, &ai_settings.default_session_mode(app));
+        let options = modes
+            .into_iter()
+            .map(|mode| {
+                CardOption::new(
+                    mode.display_name(),
+                    session_mode_illustration(appearance.theme(), mode),
+                    FeaturesPageAction::SetDefaultSessionMode(mode),
+                )
+            })
+            .collect();
+        render_card_picker_row(
+            label,
+            None,
+            self.cards.render(
+                options,
+                selected,
+                ai_settings.is_any_ai_enabled(app),
+                appearance,
+            ),
+            appearance,
+        )
+    }
+}
 
 impl SettingsWidget for DefaultSessionModeWidget {
     type View = FeaturesPageView;
@@ -7475,6 +7526,10 @@ impl SettingsWidget for DefaultSessionModeWidget {
             None,
             appearance,
         );
+
+        if visual_settings_enabled() && !Self::has_tab_configs(app) {
+            return self.render_cards(label, appearance, app);
+        }
 
         Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)

@@ -71,6 +71,7 @@ use crate::settings::{AISettings, BlockVisibilitySettings, SettingsFileError};
 use crate::settings_view::mcp_servers_page::{MCPServersSettingsPage, MCPServersSettingsPageEvent};
 use crate::util::bindings::{BindingGroup, CustomAction, keybinding_name_to_display_string};
 use crate::view_components::ToastFlavor;
+use crate::view_components::action_button::{ActionButton, ButtonSize, SecondaryTheme};
 use crate::workspace::WorkspaceAction;
 use crate::workspaces::workspace::{BillingMetadata, CustomerType};
 use crate::{GlobalResourceHandlesProvider, TelemetryEvent};
@@ -121,6 +122,7 @@ mod teams_page;
 mod telemetry;
 mod transfer_ownership_confirmation_modal;
 pub mod update_environment_form;
+mod visual_options;
 mod warp_agent_page;
 mod warp_drive_page;
 mod warpify_page;
@@ -336,6 +338,36 @@ pub enum SettingsSection {
     // ── Cloud platform umbrella subpages ──
     CloudEnvironments,
     WarpCloudAgentAPIKeys,
+}
+
+/// Sections that are account- or cloud-backed and therefore hidden in
+/// personal local-only builds (`FeatureFlag::LocalOnlyNoAccount`). Always
+/// false when the flag is off.
+fn is_hidden_in_local_only_build(section: SettingsSection) -> bool {
+    FeatureFlag::LocalOnlyNoAccount.is_enabled()
+        && matches!(
+            section,
+            SettingsSection::Account
+                | SettingsSection::BillingAndUsage
+                | SettingsSection::Teams
+                | SettingsSection::Referrals
+                | SettingsSection::SharedBlocks
+                | SettingsSection::WarpDrive
+                | SettingsSection::WarpAgent
+                | SettingsSection::AgentProfiles
+                | SettingsSection::AgentMCPServers
+                | SettingsSection::Knowledge
+                | SettingsSection::CloudEnvironments
+                | SettingsSection::WarpCloudAgentAPIKeys
+        )
+}
+
+/// Drops the sections hidden in local-only builds from an umbrella's subpages.
+fn without_hidden_sections(sections: Vec<SettingsSection>) -> Vec<SettingsSection> {
+    sections
+        .into_iter()
+        .filter(|section| !is_hidden_in_local_only_build(*section))
+        .collect()
 }
 
 use std::fmt::{self, Display};
@@ -1195,6 +1227,10 @@ pub struct SettingsView {
     /// per `SettingsView` per `WARP.md`'s guidance that inline
     /// `MouseStateHandle::default()` breaks hover/click tracking.
     footer_mouse_states: SettingsFooterMouseStates,
+    /// "Back" control at the top of the sidebar that closes the Settings
+    /// pane. Only rendered under `FeatureFlag::LocalOnlyNoAccount`; the
+    /// `ActionButton` view owns its own `MouseStateHandle`.
+    back_button: ViewHandle<ActionButton>,
 }
 
 impl SettingsView {
@@ -1363,6 +1399,19 @@ impl SettingsView {
 
         ctx.subscribe_to_view(&search_editor, Self::handle_search_editor_event);
 
+        let back_button_tooltip =
+            match custom_tag_to_keystroke(CustomAction::CloseCurrentSession.into()) {
+                Some(keystroke) => format!("Close settings ({})", keystroke.displayed()),
+                None => "Close settings".to_owned(),
+            };
+        let back_button = ctx.add_typed_action_view(|_ctx| {
+            ActionButton::new("Back", SecondaryTheme)
+                .with_icon(icons::Icon::ChevronLeft)
+                .with_size(ButtonSize::Small)
+                .with_tooltip(back_button_tooltip)
+                .on_click(|ctx| ctx.dispatch_typed_action(SettingsAction::Close))
+        });
+
         let context_menu = ctx.add_typed_action_view(|_| {
             Menu::new()
                 .prevent_interaction_with_other_elements()
@@ -1409,13 +1458,13 @@ impl SettingsView {
             SettingsNavItem::Page(SettingsSection::Account),
             SettingsNavItem::Umbrella(SettingsUmbrella::new(
                 "Agents",
-                vec![
+                without_hidden_sections(vec![
                     SettingsSection::WarpAgent,
                     SettingsSection::AgentProfiles,
                     SettingsSection::AgentMCPServers,
                     SettingsSection::Knowledge,
                     SettingsSection::ThirdPartyCLIAgents,
-                ],
+                ]),
             )),
             SettingsNavItem::Page(SettingsSection::BillingAndUsage),
             SettingsNavItem::Umbrella(SettingsUmbrella::new(
@@ -1427,10 +1476,10 @@ impl SettingsView {
             )),
             SettingsNavItem::Umbrella(SettingsUmbrella::new(
                 "Cloud platform",
-                vec![
+                without_hidden_sections(vec![
                     SettingsSection::CloudEnvironments,
                     SettingsSection::WarpCloudAgentAPIKeys,
-                ],
+                ]),
             )),
             SettingsNavItem::Page(SettingsSection::Teams),
             SettingsNavItem::Page(SettingsSection::Appearance),
@@ -1457,11 +1506,22 @@ impl SettingsView {
             );
         }
 
+        // Drop hidden pages and any umbrella left with no visible subpages.
+        nav_items.retain(|item| match item {
+            SettingsNavItem::Page(section) => !is_hidden_in_local_only_build(*section),
+            SettingsNavItem::Umbrella(umbrella) => !umbrella.subpages.is_empty(),
+        });
+
         let initial_page = match page {
             Some(SettingsSection::Scripting) if !FeatureFlag::WarpControlCli.is_enabled() => {
                 SettingsSection::Account
             }
             other => other.unwrap_or_default(),
+        };
+        let initial_page = if is_hidden_in_local_only_build(initial_page) {
+            SettingsSection::Appearance
+        } else {
+            initial_page
         };
 
         // Auto-expand the umbrella if the initial page is one of its subpages.
@@ -1491,6 +1551,7 @@ impl SettingsView {
             settings_file_error: None,
             settings_error_banner_dismissed: false,
             footer_mouse_states: SettingsFooterMouseStates::default(),
+            back_button,
         }
     }
 
@@ -1643,9 +1704,28 @@ impl SettingsView {
             }
             EditorEvent::Navigate(NavigationKey::Down) => self.key_down(ctx),
             EditorEvent::Navigate(NavigationKey::Up) => self.key_up(ctx),
-            EditorEvent::Escape => ctx.focus_self(),
+            EditorEvent::Escape => {
+                if self.should_close_on_search_escape(ctx) {
+                    ctx.emit(SettingsViewEvent::Pane(PaneEvent::Close));
+                } else {
+                    ctx.focus_self();
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Escape in an empty search box closes Settings, like the sidebar "Back"
+    /// button. Only for `LocalOnlyNoAccount` builds, and only when Settings
+    /// is not one of several split panes, where closing on Escape would
+    /// surprise.
+    fn should_close_on_search_escape(&self, app: &AppContext) -> bool {
+        FeatureFlag::LocalOnlyNoAccount.is_enabled()
+            && self.search_editor.as_ref(app).buffer_text(app).is_empty()
+            && !self
+                .focus_handle
+                .as_ref()
+                .is_some_and(|handle| handle.split_pane_state(app).is_in_split_pane())
     }
 
     fn context_menu_items(&self, ctx: &mut ViewContext<Self>) -> Vec<MenuItem<SettingsAction>> {
@@ -2043,6 +2123,13 @@ impl SettingsView {
         allow_steal_focus: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        // Every settings navigation (deep links, sidebar, search auto-select)
+        // funnels through here, so redirect hidden sections in one place.
+        let section = if is_hidden_in_local_only_build(section) {
+            SettingsSection::Appearance
+        } else {
+            section
+        };
         // Every nav target owns its backing page. Check it exists.
         if self.settings_page(section).is_none() {
             return;
@@ -2112,6 +2199,9 @@ impl SettingsView {
     }
 
     fn should_render_page(&self, settings_page: &SettingsPage, app: &AppContext) -> bool {
+        if is_hidden_in_local_only_build(settings_page.section) {
+            return false;
+        }
         match &settings_page.view_handle {
             SettingsPageViewHandle::Main(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::Teams(v) => v.as_ref(app).should_render(app),
@@ -2238,7 +2328,11 @@ impl SettingsView {
         self.settings_pages
             .iter()
             .zip(self.pages_filter.iter())
-            .any(|(page, match_data)| page.section == section && match_data.is_truthy())
+            .any(|(page, match_data)| {
+                page.section == section
+                    && !is_hidden_in_local_only_build(section)
+                    && match_data.is_truthy()
+            })
     }
 
     fn cycle_pages(&mut self, direction: CycleDirection, ctx: &mut ViewContext<Self>) {
@@ -2487,9 +2581,21 @@ impl View for SettingsView {
 
         let theme = appearance.theme();
 
-        let mut buttons = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(self.render_search_editor(appearance));
+        let mut buttons = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            buttons.add_child(
+                Container::new(
+                    Flex::row()
+                        .with_child(ChildView::new(&self.back_button).finish())
+                        .finish(),
+                )
+                .with_margin_left(16.)
+                .with_margin_right(16.)
+                .with_margin_bottom(8.)
+                .finish(),
+            );
+        }
+        buttons.add_child(self.render_search_editor(appearance));
 
         // Render sidebar using nav_items (pages + umbrellas).
         for (nav_index, nav_item) in self.nav_items.iter().enumerate() {

@@ -1104,7 +1104,11 @@ impl AgentInputFooter {
 
         right = right.with_child(ChildView::new(&self.file_button).finish());
 
-        if let Some(model_selector) = self.v2_model_selector.as_ref() {
+        if let Some(model_selector) = self
+            .v2_model_selector
+            .as_ref()
+            .filter(|_| !FeatureFlag::LocalOnlyNoAccount.is_enabled())
+        {
             // Only show the model selector when the active harness has available models.
             // Some harnesses (e.g. Gemini) may not have any server-provided model options.
             let show_selector = self
@@ -2332,8 +2336,10 @@ impl AgentInputFooter {
                     .map(|chip| ChildView::new(chip).finish())
             }
             AgentToolbarItemKind::ModelSelector => {
-                let show = FeatureFlag::ProfilesDesignRevamp.is_enabled()
-                    || *SessionSettings::as_ref(app).show_model_selectors_in_prompt;
+                // Warp-hosted model picker; the local CLI picks its own model.
+                let show = !FeatureFlag::LocalOnlyNoAccount.is_enabled()
+                    && (FeatureFlag::ProfilesDesignRevamp.is_enabled()
+                        || *SessionSettings::as_ref(app).show_model_selectors_in_prompt);
                 show.then(|| ChildView::new(&self.model_selector).finish())
             }
             AgentToolbarItemKind::NLDToggle => Some(ChildView::new(&self.nld_button).finish()),
@@ -2392,6 +2398,9 @@ impl AgentInputFooter {
                 // A persisted custom toolbar layout is replayed verbatim at render time, so
                 // the tier has to be checked here rather than only in `is_available`, which
                 // the render path does not consult.
+                if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+                    return None;
+                }
                 match UserWorkspaces::as_ref(app).charge_unit() {
                     ChargeUnit::Cents => {}
                     ChargeUnit::Credits => return None,

@@ -188,10 +188,14 @@ impl AgentToolbarItemKind {
             Self::HandoffToCloud => AISettings::as_ref(app).is_cloud_handoff_enabled(app),
             // Drops the item from the toolbar editor for tiers charged in credits. The render
             // path does not consult this method, so it repeats the check itself.
-            Self::UsageSummary => match UserWorkspaces::as_ref(app).charge_unit() {
-                ChargeUnit::Cents => true,
-                ChargeUnit::Credits => false,
-            },
+            Self::UsageSummary => {
+                !FeatureFlag::LocalOnlyNoAccount.is_enabled()
+                    && match UserWorkspaces::as_ref(app).charge_unit() {
+                        ChargeUnit::Cents => true,
+                        ChargeUnit::Credits => false,
+                    }
+            }
+            Self::ModelSelector => !FeatureFlag::LocalOnlyNoAccount.is_enabled(),
             // Matches the gating on every other project explorer entry point, so the chip
             // cannot open a tool view the rest of the app hides. See
             // `Workspace::compute_left_panel_views` and the `SHOW_PROJECT_EXPLORER`

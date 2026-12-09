@@ -493,6 +493,11 @@ impl TurnDriver {
                 turn_result = self.run_follow_ups(mapper, interrupted).await;
                 continue;
             }
+            // The controller released the prompt sink during the turn, so nothing more can be
+            // routed here, as when it is released between turns.
+            if self.follow_ups.is_none() {
+                break;
+            }
             let wake = select! {
                 prompt = recv_or_pending(self.follow_ups.as_ref()).fuse() => Wake::FollowUp(prompt),
                 cancel = recv_or_pending(self.cancels.as_ref()).fuse() => Wake::Cancel(cancel),

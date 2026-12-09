@@ -5,9 +5,11 @@ use warpui::platform::keyboard::KeyCode;
 
 use super::{
     SelectedTabColor, ShortcutModifierKind, TAB_ACTIVATE_BINDING_NAMES,
-    TAB_ACTIVATE_LAST_BINDING_NAME, TabShortcutModifierState, next_tab_color,
+    TAB_ACTIVATE_LAST_BINDING_NAME, TabLeadingIcon, TabShortcutModifierState, next_tab_color,
     tab_activate_binding_name, tab_group_menu_entry_flags,
 };
+use crate::pane_group::pane::IPaneType;
+use crate::terminal::cli_agent::CLIAgent;
 use crate::ui_components::color_dot::TAB_COLOR_OPTIONS;
 use crate::workspace::tab_group::{TabGroup, TabGroupId};
 
@@ -184,5 +186,49 @@ fn next_tab_color_follows_the_canonical_palette_and_clears_after_the_last_color(
     assert_eq!(
         next_tab_color(Some(AnsiColorIdentifier::White)),
         SelectedTabColor::Color(TAB_COLOR_OPTIONS[0])
+    );
+}
+
+#[test]
+fn leading_icon_prefers_cli_agent_over_warp_agent_in_terminal_panes() {
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::Terminal, Some(CLIAgent::Claude), true),
+        TabLeadingIcon::CliAgent(CLIAgent::Claude)
+    );
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::Terminal, None, true),
+        TabLeadingIcon::WarpAgent
+    );
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::Terminal, None, false),
+        TabLeadingIcon::Terminal
+    );
+}
+
+#[test]
+fn leading_icon_maps_non_terminal_panes_by_type_and_ignores_agents() {
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::Settings, Some(CLIAgent::Codex), true),
+        TabLeadingIcon::Settings
+    );
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::EnvironmentManagement, None, false),
+        TabLeadingIcon::Settings
+    );
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::Code, None, true),
+        TabLeadingIcon::Code
+    );
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::CodeDiff, None, false),
+        TabLeadingIcon::CodeDiff
+    );
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::Notebook, None, false),
+        TabLeadingIcon::Notebook
+    );
+    assert_eq!(
+        TabLeadingIcon::from_pane(IPaneType::Workflow, None, false),
+        TabLeadingIcon::File
     );
 }

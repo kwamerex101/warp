@@ -41,6 +41,7 @@ use super::settings_page::{
     SettingsPageViewHandle, SettingsWidget, TOGGLE_BUTTON_RIGHT_PADDING, ToggleState,
     render_body_item, render_sub_header,
 };
+use super::visual_options::{render_live_sample, secret_redaction_sample, visual_settings_enabled};
 use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
 use crate::auth::auth_manager::AuthManager;
 use crate::modal::{Modal, ModalEvent, ModalViewState};
@@ -1292,6 +1293,17 @@ impl SettingsWidget for SecretRedactionWidget {
                     .with_margin_bottom(styles::DESCRIPTION_MARGIN_BOTTOM)
                     .finish(),
             );
+            if visual_settings_enabled() {
+                column.add_child(render_live_sample(
+                    secret_redaction_sample(
+                        appearance.theme(),
+                        appearance.monospace_font_family(),
+                        appearance.monospace_font_size(),
+                        get_effective_secret_display_mode(safe_mode_settings),
+                    ),
+                    appearance,
+                ));
+            }
 
             // User regexes section
             column.add_child(

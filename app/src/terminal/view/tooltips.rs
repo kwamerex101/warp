@@ -4,8 +4,8 @@ use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::appearance::Appearance;
 use warp_terminal::model::secrets::{ObfuscateSecrets, Secret};
 use warpui::elements::{
-    ChildAnchor, Dismiss, MouseStateHandle, OffsetPositioning, PositionedElementAnchor,
-    PositionedElementOffsetBounds, Stack,
+    ChildAnchor, Container, CrossAxisAlignment, Dismiss, Flex, MouseStateHandle, OffsetPositioning,
+    ParentElement, PositionedElementAnchor, PositionedElementOffsetBounds, Stack,
 };
 use warpui::{AppContext, Element, EventContext};
 
@@ -105,6 +105,7 @@ impl TerminalView {
     ) {
         let mut element_id = "terminal_view:first_cell_in_link".to_string();
         let mut links = vec![];
+        let mut preview = None;
         let mut is_agent_conversation = false;
 
         if let Some(open_secret_tooltip) = &self.open_secret_tool_tip {
@@ -208,6 +209,7 @@ impl TerminalView {
             let mut show_in_file_explorer = None;
             let modifier = directly_open_link_keybinding_string();
             let mut detail = Some(format!("[{modifier} Click]"));
+            preview = self.render_link_preview(link, appearance);
             #[cfg(feature = "local_fs")]
             {
                 if let GridHighlightedLink::File(file_link) = link
@@ -311,8 +313,17 @@ impl TerminalView {
             }
             (_, _, _) => TooltipRedaction::NoRedaction,
         };
+        let tooltip = render_tooltip(links, redaction, appearance, app);
+        let tooltip = match preview {
+            Some(preview) => Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_child(Container::new(preview).with_margin_bottom(4.).finish())
+                .with_child(tooltip)
+                .finish(),
+            None => tooltip,
+        };
         stack.add_positioned_overlay_child(
-            render_tooltip(links, redaction, appearance, app),
+            tooltip,
             OffsetPositioning::offset_from_save_position_element(
                 element_id,
                 // Add a small buffer between the tooltip and the top of the cell.

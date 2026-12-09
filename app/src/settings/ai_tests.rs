@@ -543,6 +543,25 @@ fn orchestration_is_enabled_when_ai_is_enabled() {
 }
 
 #[test]
+fn local_only_no_account_keeps_ai_on_and_forces_server_features_off() {
+    let _guard = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_settings_for_tests(&mut app);
+        add_ai_enablement_dependencies_for_test(&mut app);
+
+        AISettings::handle(&app).read(&app, |settings, ctx| {
+            assert!(settings.is_any_ai_enabled(ctx));
+            assert!(!settings.is_active_ai_enabled(ctx));
+            assert!(!settings.is_prompt_suggestions_enabled(ctx));
+            assert!(!settings.is_orchestration_enabled(ctx));
+            assert!(!settings.is_cloud_handoff_enabled(ctx));
+            assert!(!settings.is_memory_enabled(ctx));
+            assert_eq!(settings.local_agent_backend(), LocalAgentBackend::Claude);
+        });
+    });
+}
+
+#[test]
 fn test_should_display_quota_reset_banner_with_empty_history() {
     App::test((), |mut app| async move {
         initialize_settings_for_tests(&mut app);
