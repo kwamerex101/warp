@@ -176,6 +176,7 @@ use crate::util::openable_file_type::FileTarget;
 use crate::view_components::ToastFlavor;
 use crate::workflows::{WorkflowSelectionSource, WorkflowSource, WorkflowType};
 use crate::workspace::tab_group::TabGroupId;
+use crate::workspace::view::right_panel::RightPanelMode;
 use crate::workspace::{
     self, CommandSearchOptions, PaneViewLocator, TabBarLocation, WorkspaceAction,
 };
@@ -925,6 +926,8 @@ pub struct PaneGroup {
     pub left_panel_open: bool,
     /// If the right panel is open for this pane group
     pub right_panel_open: bool,
+    /// What the right panel shows for this pane group
+    pub right_panel_mode: RightPanelMode,
     /// If the right panel is maximized
     pub is_right_panel_maximized: bool,
 
@@ -3209,6 +3212,7 @@ impl PaneGroup {
             pane_with_open_auth_secret_delete_confirmation_dialog: None,
             pane_with_open_agent_assisted_environment_modal: None,
             right_panel_open: false,
+            right_panel_mode: RightPanelMode::default(),
             left_panel_open: false,
             is_right_panel_maximized: false,
             pending_ambient_agent_conversation_restorations: HashMap::new(),

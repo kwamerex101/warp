@@ -57,7 +57,11 @@ use crate::view_components::action_button::{ActionButton, PaneHeaderTheme};
 use crate::view_components::action_button::{NakedTheme, TooltipAlignment};
 use crate::view_components::{Dropdown, DropdownItem};
 use crate::workspace::WorkspaceAction;
+#[cfg(target_os = "macos")]
+use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
 use crate::workspace::view::TOGGLE_RIGHT_PANEL_BINDING_NAME;
+#[cfg(target_os = "macos")]
+use crate::workspace::view::imirror::IMirrorPanelView;
 
 /// Describes which agent destination is available for sending review comments.
 #[derive(Clone, Debug, PartialEq)]
@@ -388,6 +392,14 @@ impl CodeReviewState {
     }
 }
 
+/// What the right panel shows for a pane group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RightPanelMode {
+    #[default]
+    CodeReview,
+    IMirror,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
 pub enum RightPanelAction {
@@ -435,6 +447,9 @@ pub struct RightPanelView {
     code_review_session_env: Option<CodeReviewSessionEnv>,
     is_agent_management_view_open: bool,
     panel_position: super::PanelPosition,
+    /// Created the first time a pane group shows iMirror.
+    #[cfg(target_os = "macos")]
+    imirror_panel: Option<ViewHandle<IMirrorPanelView>>,
 }
 
 impl RightPanelView {
@@ -522,7 +537,50 @@ impl RightPanelView {
             code_review_session_env: None,
             is_agent_management_view_open: false,
             panel_position: super::PanelPosition::Right,
+            #[cfg(target_os = "macos")]
+            imirror_panel: None,
         }
+    }
+
+    fn mode(&self, app: &AppContext) -> RightPanelMode {
+        self.active_pane_group
+            .as_ref()
+            .map(|pane_group| pane_group.as_ref(app).right_panel_mode)
+            .unwrap_or_default()
+    }
+
+    /// Runs the iMirror frame loop only while the active pane group shows the iMirror panel.
+    #[cfg(target_os = "macos")]
+    pub fn sync_imirror_visibility(&mut self, ctx: &mut ViewContext<Self>) {
+        let is_visible = HeaderToolbarItemKind::is_imirror_supported()
+            && self.active_pane_group.as_ref().is_some_and(|pane_group| {
+                let pane_group = pane_group.as_ref(ctx);
+                pane_group.right_panel_open
+                    && pane_group.right_panel_mode == RightPanelMode::IMirror
+            });
+        if is_visible && self.imirror_panel.is_none() {
+            self.imirror_panel = Some(ctx.add_typed_action_view(IMirrorPanelView::new));
+        }
+        if let Some(panel) = &self.imirror_panel {
+            panel.update(ctx, |panel, ctx| panel.set_visible(is_visible, ctx));
+        }
+        ctx.notify();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn sync_imirror_visibility(&mut self, _ctx: &mut ViewContext<Self>) {}
+
+    #[cfg(target_os = "macos")]
+    fn render_imirror_content(&self, app: &AppContext) -> Box<dyn Element> {
+        match &self.imirror_panel {
+            Some(panel) => ChildView::new(panel).finish(),
+            None => self.render_simple_header(self.close_button(Appearance::as_ref(app), app)),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn render_imirror_content(&self, app: &AppContext) -> Box<dyn Element> {
+        self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
     }
 
     pub fn set_agent_management_view_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
@@ -691,6 +749,7 @@ impl RightPanelView {
         let is_maximized = self.is_maximized(ctx);
         self.set_maximized(is_maximized, ctx);
 
+        self.sync_imirror_visibility(ctx);
         ctx.notify();
     }
 
@@ -855,6 +914,10 @@ impl RightPanelView {
     }
 
     fn render_panel_content(&self, app: &AppContext) -> Box<dyn Element> {
+        match self.mode(app) {
+            RightPanelMode::CodeReview => {}
+            RightPanelMode::IMirror => return self.render_imirror_content(app),
+        }
         let appearance = Appearance::as_ref(app);
         let close_button = self.close_button(appearance, app);
 

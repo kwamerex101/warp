@@ -31,6 +31,7 @@ pub enum HeaderToolbarItemKind {
     AgentManagement,
     CodeReview,
     NotificationsMailbox,
+    IMirror,
 }
 
 impl HeaderToolbarItemKind {
@@ -41,6 +42,7 @@ impl HeaderToolbarItemKind {
             Self::AgentManagement => "Agent Management",
             Self::CodeReview => "Code Review",
             Self::NotificationsMailbox => "Notifications",
+            Self::IMirror => "iMirror",
         }
     }
 
@@ -51,6 +53,7 @@ impl HeaderToolbarItemKind {
             Self::AgentManagement => Icon::Grid,
             Self::CodeReview => Icon::Diff,
             Self::NotificationsMailbox => Icon::Inbox,
+            Self::IMirror => Icon::Phone01,
         }
     }
 
@@ -75,7 +78,13 @@ impl HeaderToolbarItemKind {
             }
             Self::CodeReview => cfg!(feature = "local_fs"),
             Self::NotificationsMailbox => FeatureFlag::HOANotifications.is_enabled(),
+            Self::IMirror => Self::is_imirror_supported(),
         }
+    }
+
+    /// iMirror is a macOS app and its panel ships only in the personal local-only build.
+    pub fn is_imirror_supported() -> bool {
+        cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
     }
 
     /// Whether this item should be shown in the toolbar.
@@ -98,7 +107,12 @@ impl HeaderToolbarItemKind {
     }
 
     pub fn default_left() -> Vec<Self> {
-        vec![Self::TabsPanel, Self::ToolsPanel, Self::AgentManagement]
+        let mut items = vec![Self::TabsPanel, Self::ToolsPanel];
+        if Self::is_imirror_supported() {
+            items.push(Self::IMirror);
+        }
+        items.push(Self::AgentManagement);
+        items
     }
 
     pub fn default_right() -> Vec<Self> {
@@ -113,6 +127,11 @@ impl HeaderToolbarItemKind {
             Self::AgentManagement,
             Self::CodeReview,
             Self::NotificationsMailbox,
+            Self::IMirror,
         ]
     }
 }
+
+#[cfg(test)]
+#[path = "header_toolbar_item_tests.rs"]
+mod tests;

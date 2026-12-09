@@ -10,6 +10,8 @@ mod crash_recovery;
 pub(crate) mod feature_intro_modal;
 pub(crate) mod free_ai_removal_modal;
 pub mod global_search;
+#[cfg(target_os = "macos")]
+pub(crate) mod imirror;
 pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
 pub(crate) mod onboarding;
@@ -110,6 +112,7 @@ use warp_util::path::{LineAndColumnArg, user_friendly_path};
 use warpui::accessibility::{
     AccessibilityContent, AccessibilityVerbosity, ActionAccessibilityContent, WarpA11yRole,
 };
+use warpui::assets::asset_cache::AssetSource;
 use warpui::clipboard::ClipboardContent;
 #[cfg(target_family = "wasm")]
 use warpui::elements::Percentage;
@@ -540,7 +543,7 @@ use crate::workspace::view::openwarp_launch_modal::{
 use crate::workspace::view::orchestration_launch_modal::{
     OrchestrationLaunchModal, OrchestrationLaunchModalEvent,
 };
-use crate::workspace::view::right_panel::{RightPanelEvent, RightPanelView};
+use crate::workspace::view::right_panel::{RightPanelEvent, RightPanelMode, RightPanelView};
 use crate::workspace::{ForkFromExchange, ForkedConversationDestination};
 use crate::workspaces::update_manager::TeamUpdateManager;
 use crate::workspaces::user_workspaces::{ResolvedTeamScope, UserWorkspaces};
@@ -682,6 +685,7 @@ pub(crate) const TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME: &str =
 pub(crate) const TOGGLE_PROJECT_EXPLORER_BINDING_NAME: &str = "workspace:toggle_project_explorer";
 pub(crate) const TOGGLE_WARP_DRIVE_BINDING_NAME: &str = "workspace:toggle_warp_drive";
 pub(crate) const TOGGLE_RIGHT_PANEL_BINDING_NAME: &str = "workspace:toggle_right_panel";
+pub(crate) const TOGGLE_IMIRROR_PANEL_BINDING_NAME: &str = "workspace:toggle_imirror_panel";
 pub(crate) const TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME: &str =
     "workspace:toggle_vertical_tabs_panel";
 pub(crate) const OPEN_GLOBAL_SEARCH_BINDING_NAME: &str = "workspace:open_global_search";
@@ -3882,7 +3886,10 @@ impl Workspace {
                 // Close the right panel if it's open and the setting was just disabled.
                 if !*TabSettings::as_ref(ctx).show_code_review_button {
                     let pane_group = self.active_tab_pane_group().clone();
-                    if pane_group.as_ref(ctx).right_panel_open {
+                    let pane_group_ref = pane_group.as_ref(ctx);
+                    if pane_group_ref.right_panel_open
+                        && pane_group_ref.right_panel_mode == RightPanelMode::CodeReview
+                    {
                         self.close_right_panel(&pane_group, ctx);
                     }
                 }
@@ -9813,10 +9820,15 @@ impl Workspace {
         let should_open = panel_update_params.target_open_state;
         let should_close = !panel_update_params.target_open_state;
 
-        let new_is_maximized = panel_update_params.pane_group.update(ctx, |pane_group, _| {
-            pane_group.right_panel_open = should_open;
-            pane_group.is_right_panel_maximized
-        });
+        #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
+        let (new_is_maximized, mode) =
+            panel_update_params.pane_group.update(ctx, |pane_group, _| {
+                pane_group.right_panel_open = should_open;
+                (
+                    pane_group.is_right_panel_maximized,
+                    pane_group.right_panel_mode,
+                )
+            });
 
         self.right_panel_view.update(ctx, |view, ctx| {
             view.set_maximized(new_is_maximized, ctx);
@@ -9851,6 +9863,9 @@ impl Workspace {
                     // If current_width is not the default, it means we have a width from a previous tab,
                     // so we don't need to do anything - the width is already preserved
                 }
+            }
+            #[cfg(feature = "local_fs")]
+            if mode == RightPanelMode::CodeReview {
                 send_telemetry_from_ctx!(
                     CodeReviewTelemetryEvent::PaneOpened {
                         is_local: panel_update_params
@@ -9869,6 +9884,8 @@ impl Workspace {
             self.focus_active_tab(ctx);
         }
 
+        self.right_panel_view
+            .update(ctx, |view, ctx| view.sync_imirror_visibility(ctx));
         ctx.notify();
     }
 
@@ -9877,8 +9894,18 @@ impl Workspace {
         pane_group_handle: &ViewHandle<PaneGroup>,
         ctx: &mut ViewContext<Self>,
     ) {
-        let target_open_state =
-            pane_group_handle.read(ctx, |pane_group, _| !pane_group.right_panel_open);
+        let previous_mode =
+            Self::set_right_panel_mode(pane_group_handle, RightPanelMode::CodeReview, ctx);
+        let is_open = pane_group_handle.as_ref(ctx).right_panel_open;
+        if is_open && previous_mode == RightPanelMode::IMirror {
+            #[cfg(feature = "local_fs")]
+            self.setup_code_review_panel(None, ctx);
+            self.right_panel_view
+                .update(ctx, |view, ctx| view.sync_imirror_visibility(ctx));
+            ctx.notify();
+            return;
+        }
+        let target_open_state = !is_open;
 
         // Read repo_path and preferred session from pane group (immutable context).
         let read_result = pane_group_handle.read(ctx, |pane_group, ctx| {
@@ -9915,6 +9942,49 @@ impl Workspace {
         );
     }
 
+    /// Sets what the right panel shows for `pane_group_handle`, returning the previous mode.
+    fn set_right_panel_mode(
+        pane_group_handle: &ViewHandle<PaneGroup>,
+        mode: RightPanelMode,
+        ctx: &mut ViewContext<Self>,
+    ) -> RightPanelMode {
+        pane_group_handle.update(ctx, |pane_group, _| {
+            std::mem::replace(&mut pane_group.right_panel_mode, mode)
+        })
+    }
+
+    fn toggle_imirror_panel(&mut self, ctx: &mut ViewContext<Self>) {
+        if !HeaderToolbarItemKind::is_imirror_supported() {
+            return;
+        }
+        let pane_group_handle = self.active_tab_pane_group().clone();
+        let previous_mode =
+            Self::set_right_panel_mode(&pane_group_handle, RightPanelMode::IMirror, ctx);
+        let is_open = pane_group_handle.as_ref(ctx).right_panel_open;
+        match (is_open, previous_mode) {
+            (true, RightPanelMode::IMirror) => self.close_right_panel(&pane_group_handle, ctx),
+            (true, RightPanelMode::CodeReview) => {
+                self.right_panel_view.update(ctx, |view, ctx| {
+                    view.close_code_review(ctx);
+                    view.sync_imirror_visibility(ctx);
+                });
+                ctx.notify();
+            }
+            (false, RightPanelMode::CodeReview | RightPanelMode::IMirror) => {
+                self.update_right_panel_open_state(
+                    RightPanelUpdateParams {
+                        pane_group: &pane_group_handle,
+                        target_open_state: true,
+                        entrypoint: None,
+                        cli_agent: None,
+                        review_pane_context: None,
+                    },
+                    ctx,
+                );
+            }
+        }
+    }
+
     #[cfg(feature = "local_fs")]
     fn open_right_panel(
         &mut self,
@@ -9924,7 +9994,14 @@ impl Workspace {
         cli_agent: Option<crate::terminal::CLIAgent>,
         ctx: &mut ViewContext<Self>,
     ) {
+        let previous_mode =
+            Self::set_right_panel_mode(pane_group_handle, RightPanelMode::CodeReview, ctx);
         if pane_group_handle.as_ref(ctx).right_panel_open {
+            if previous_mode == RightPanelMode::IMirror {
+                self.setup_code_review_panel(Some(context), ctx);
+                self.right_panel_view
+                    .update(ctx, |view, ctx| view.sync_imirror_visibility(ctx));
+            }
             if let Some(repo_path) = &context.repo_path {
                 self.right_panel_view.update(ctx, |right_panel, ctx| {
                     right_panel.update_selected_repo(repo_path.clone(), ctx);
@@ -12095,7 +12172,10 @@ impl Workspace {
         app: &AppContext,
     ) -> Option<RightPanelSnapshot> {
         let pane_group_ref = pane_group.as_ref(app);
-        if !pane_group_ref.right_panel_open {
+        // iMirror needs a live connection, so only the code review panel is restored.
+        if !pane_group_ref.right_panel_open
+            || pane_group_ref.right_panel_mode != RightPanelMode::CodeReview
+        {
             return None;
         }
 
@@ -20920,7 +21000,9 @@ impl Workspace {
         appearance: &Appearance,
         ctx: &AppContext,
     ) -> Box<dyn Element> {
-        let is_active = self.active_tab_pane_group().as_ref(ctx).right_panel_open;
+        let pane_group = self.active_tab_pane_group().as_ref(ctx);
+        let is_active = pane_group.right_panel_open
+            && pane_group.right_panel_mode == RightPanelMode::CodeReview;
         let is_enabled = Self::should_enable_file_tree_and_global_search_for_pane_group(
             self.active_tab_pane_group().as_ref(ctx),
         );
@@ -21048,6 +21130,64 @@ impl Workspace {
             "workspace:right_panel_button",
         )
         .finish()
+    }
+
+    fn render_imirror_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
+        let pane_group = self.active_tab_pane_group().as_ref(ctx);
+        let is_active =
+            pane_group.right_panel_open && pane_group.right_panel_mode == RightPanelMode::IMirror;
+        let theme = appearance.theme();
+        let icon = ConstrainedBox::new(
+            Image::new(
+                AssetSource::Bundled {
+                    path: "bundled/png/imirror.png",
+                },
+                CacheOption::BySize,
+            )
+            .finish(),
+        )
+        .with_width(16.)
+        .with_height(16.)
+        .finish();
+
+        let default_styles = UiComponentStyles {
+            height: Some(24.),
+            border_radius: Some(CornerRadius::with_all(Radius::Pixels(4.))),
+            border_width: Some(0.),
+            padding: Some(Coords::uniform(4.)),
+            ..Default::default()
+        };
+        let mut button = Button::new(
+            self.mouse_states.imirror_icon.clone(),
+            default_styles,
+            Some(UiComponentStyles {
+                background: Some(theme.surface_2().into()),
+                ..default_styles
+            }),
+            Some(UiComponentStyles {
+                background: Some(theme.background().into()),
+                ..default_styles
+            }),
+            None,
+        )
+        .with_custom_label(icon);
+        if is_active {
+            button = button.active().with_active_styles(UiComponentStyles {
+                background: Some(internal_colors::fg_overlay_3(theme).into()),
+                ..UiComponentStyles::default()
+            });
+        }
+
+        let hoverable = button
+            .with_tooltip(self.render_tab_bar_icon_button_tooltip(
+                appearance,
+                "iMirror".to_string(),
+                keybinding_name_to_display_string(TOGGLE_IMIRROR_PANEL_BINDING_NAME, ctx),
+            ))
+            .build()
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::ToggleIMirrorPanel));
+
+        Container::new(Align::new(hoverable.finish()).finish()).finish()
     }
 
     /// Renders an invisible rect for detecting hovers over the tab bar.
@@ -21532,6 +21672,7 @@ impl Workspace {
             HeaderToolbarItemKind::NotificationsMailbox => {
                 self.render_notifications_mailbox_button(appearance, ctx)
             }
+            HeaderToolbarItemKind::IMirror => self.render_imirror_button(appearance, ctx),
         };
         Some(
             Container::new(
@@ -23145,8 +23286,10 @@ impl Workspace {
                 }
                 Some(ChildView::new(&self.right_panel_view).finish())
             }
+            // iMirror shares the right panel, rendered in the code review slot.
             HeaderToolbarItemKind::AgentManagement
-            | HeaderToolbarItemKind::NotificationsMailbox => None,
+            | HeaderToolbarItemKind::NotificationsMailbox
+            | HeaderToolbarItemKind::IMirror => None,
         }
     }
 
@@ -24990,6 +25133,7 @@ impl TypedActionView for Workspace {
                 let pane_group_handle = self.active_tab_pane_group().clone();
                 self.toggle_right_panel(&pane_group_handle, ctx);
             }
+            ToggleIMirrorPanel => self.toggle_imirror_panel(ctx),
             #[cfg(feature = "local_fs")]
             OpenCodeReviewPanel(locator) => {
                 let pane_group_handle = self
