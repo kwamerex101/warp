@@ -407,7 +407,10 @@ impl View for AgentMessageBar {
             return Empty::new().finish();
         };
 
-        let right_element = if cfg!(target_family = "wasm") {
+        let right_element = if cfg!(target_family = "wasm")
+            // No pricing promotion or credits banner without a Warp account.
+            || FeatureFlag::LocalOnlyNoAccount.is_enabled()
+        {
             None
         } else if let Some(message) = PricingPromotionState::as_ref(app)
             .visible_message(PricingPromotionSurface::AgentMessageBar, app)

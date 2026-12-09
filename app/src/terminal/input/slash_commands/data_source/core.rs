@@ -20,7 +20,9 @@ use crate::ai::blocklist::block::cli_controller::{CLISubagentController, CLISuba
 use crate::ai::blocklist::{BlocklistAIHistoryEvent, BlocklistAIHistoryModel};
 use crate::ai::skills::SkillManager;
 use crate::search::slash_command_menu::fuzzy_match::SlashCommandFuzzyMatchResult;
-use crate::search::slash_command_menu::static_commands::{Availability, commands};
+use crate::search::slash_command_menu::static_commands::{
+    Availability, SlashCommandKind, commands,
+};
 use crate::search::slash_command_menu::{SlashCommandId, StaticCommand};
 use crate::settings::{
     AISettings, AISettingsChangedEvent, PrivacySettings, PrivacySettingsChangedEvent,
@@ -419,6 +421,30 @@ pub trait SlashCommandDataSource {
             return false;
         }
         if command.name == commands::MOVE_TO_CLOUD.name && !gates.is_cloud_handoff_enabled {
+            return false;
+        }
+        // The personal local-only build has no Warp server: hide commands that
+        // pick Warp-hosted models, cloud agents, billing or usage.
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled()
+            && matches!(
+                command.kind,
+                SlashCommandKind::Model
+                    | SlashCommandKind::CloudAgent
+                    | SlashCommandKind::Host
+                    | SlashCommandKind::Harness
+                    | SlashCommandKind::Environment
+                    | SlashCommandKind::CreateEnvironment
+                    | SlashCommandKind::Team
+                    | SlashCommandKind::Usage
+                    | SlashCommandKind::Cost
+                    | SlashCommandKind::Upgrade
+                    | SlashCommandKind::ManageBilling
+                    | SlashCommandKind::ApiKeys
+                    | SlashCommandKind::ConnectGrok
+                    | SlashCommandKind::Index
+                    | SlashCommandKind::Voice
+            )
+        {
             return false;
         }
         // /host is only useful when a default self-hosted host is configured.

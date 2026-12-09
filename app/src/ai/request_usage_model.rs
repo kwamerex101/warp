@@ -9,6 +9,7 @@ use instant::Instant;
 use serde::{Deserialize, Serialize};
 use warp_core::user_preferences::GetUserPreferences as _;
 use warp_errors::report_error;
+use warp_features::FeatureFlag;
 use warp_graphql::billing::BonusGrantType;
 use warp_graphql::queries::get_request_limit_info::WorkspaceIncludedUsageInfo;
 use warp_graphql::scalars::time::ServerTimestamp;
@@ -544,6 +545,10 @@ impl AIRequestUsageModel {
     /// Returns `true` if the user can start an interactive AI request.
     /// Prefers the server decision when present; otherwise uses the pre-fetch fallback.
     pub fn has_any_ai_remaining<S: TeamScope + ?Sized>(&self, scope: &S, ctx: &AppContext) -> bool {
+        // The local-only build runs agents on the user's own CLI subscriptions, not Warp credits.
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            return true;
+        }
         if let Some(availability) = self.server_availability.latest {
             return Self::server_availability_permits_ai(availability, scope, ctx);
         }

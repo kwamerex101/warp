@@ -1204,6 +1204,7 @@ pub fn init(app: &mut AppContext) {
             },
         )
         .with_context_predicate(id!("Workspace"))
+        .with_enabled(|| !FeatureFlag::LocalOnlyNoAccount.is_enabled())
         .with_custom_action(CustomAction::SearchDrive),
     ]);
 

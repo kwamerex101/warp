@@ -8,7 +8,8 @@ use uuid::Uuid;
 use warp_errors::report_error;
 use warp_multi_agent_api::response_event::{StreamFinished, StreamInit, stream_finished};
 use warp_multi_agent_api::{ResponseEvent, response_event};
-use warpui::{ModelContext, SingletonEntity};
+use warp_util::path::ShellFamily;
+use warpui::{AppContext, EntityId, ModelContext, SingletonEntity};
 
 use super::response_stream::ResponseStreamId;
 use super::{BlocklistAIController, RequestInput};
@@ -67,11 +68,42 @@ impl ExternalHarnessPrompt {
     }
 }
 
+impl ExternalHarnessPrompt {
+    /// A prompt typed in this pane for the local agent driving its conversation. It is sent as
+    /// typed, with no attribution block, and opens its turn for `participant_id`.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(super) fn local(text: String, participant_id: ParticipantId) -> Self {
+        Self {
+            text,
+            attachments: Vec::new(),
+            participant_id,
+            base: None,
+            accepted: None,
+        }
+    }
+}
+
 /// A request to interrupt the turn an external harness is running, relayed to that harness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalHarnessCancel;
 
 impl BlocklistAIController {
+    /// The terminal surface this controller renders into, which an external harness's
+    /// permission checks are evaluated against.
+    pub(in crate::ai) fn terminal_surface_id(&self) -> EntityId {
+        self.terminal_surface_id
+    }
+
+    /// The shell family of the pane's active session, whose quoting rules an external harness's
+    /// commands are parsed with. POSIX when the session's shell is not known yet.
+    pub(in crate::ai) fn active_shell_family(&self, ctx: &AppContext) -> ShellFamily {
+        self.active_session
+            .as_ref(ctx)
+            .shell_type(ctx)
+            .map(ShellFamily::from)
+            .unwrap_or(ShellFamily::Posix)
+    }
+
     /// Diverts prompts injected into the bound native conversation to an external harness.
     /// Shared-session prompts that were queued for the conversation before the sink existed
     /// (the conversation is bound at driver construction, long before the harness is up) are
@@ -104,6 +136,25 @@ impl BlocklistAIController {
     pub(in crate::ai) fn release_external_harness_sinks(&mut self) {
         self.external_harness_prompt_sink = None;
         self.external_harness_cancel_sink = None;
+    }
+
+    /// Drops whichever harness sinks no longer have a harness listening on them, leaving in
+    /// place the sinks of a harness that has since replaced them.
+    pub(in crate::ai) fn release_closed_external_harness_sinks(&mut self) {
+        if self
+            .external_harness_prompt_sink
+            .as_ref()
+            .is_some_and(async_channel::Sender::is_closed)
+        {
+            self.external_harness_prompt_sink = None;
+        }
+        if self
+            .external_harness_cancel_sink
+            .as_ref()
+            .is_some_and(async_channel::Sender::is_closed)
+        {
+            self.external_harness_cancel_sink = None;
+        }
     }
 
     /// Whether a running external harness owns `conversation_id`'s turns, so a cancellation

@@ -39,8 +39,11 @@ use crate::ai::conversation_status_ui::{STATUS_ELEMENT_PADDING, render_status_el
 use crate::editor::EditorView;
 use crate::launch_configs::launch_config::LaunchConfig;
 use crate::menu::{MenuAction, MenuItem, MenuItemFields};
+use crate::pane_group::pane::IPaneType;
 use crate::pane_group::{PaneGroup, PaneId};
 use crate::shell_indicator::ShellIndicatorType;
+use crate::terminal::cli_agent::CLIAgent;
+use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
 use crate::terminal::shared_session::SharedSessionStatus;
 use crate::terminal::shared_session::manager::Manager;
 use crate::terminal::shared_session::render_util::shared_session_indicator_color;
@@ -56,7 +59,8 @@ use crate::workspace::tab_settings::{
     TabCloseButtonPosition, TabSettings, VerticalTabsDisplayGranularity,
 };
 use crate::workspace::{
-    PaneViewLocator, TabBarDropTargetData, TabBarLocation, TabContextMenuAnchor, WorkspaceAction,
+    PaneViewLocator, TAB_BAR_HEIGHT, TabBarDropTargetData, TabBarLocation, TabContextMenuAnchor,
+    WorkspaceAction,
 };
 
 pub const TAB_BAR_BORDER_HEIGHT: f32 = 1.0;
@@ -275,6 +279,87 @@ const TAB_PINNED_CONTENT_HORIZONTAL_PADDING: f32 = 26.0;
 // Width below which a pinned tab/group header drops its idle pin (shared so both
 // vanish together), early enough that the pin never overlaps the centered title/icon.
 pub(crate) const TAB_PIN_VANISH_THRESHOLD: f32 = 70.0;
+
+// Pill tab styling (`FeatureFlag::LocalOnlyNoAccount`): each horizontal tab is
+// a rounded pill inset inside the tab bar, led by an icon tile for its program.
+const PILL_TAB_CORNER_RADIUS: f32 = 8.0;
+// Vertical inset between the pill and the tab bar's top/bottom edges.
+const PILL_TAB_VERTICAL_INSET: f32 = 4.0;
+// Horizontal inset on each side of a pill (so adjacent pills sit 4px apart).
+const PILL_TAB_HORIZONTAL_INSET: f32 = 2.0;
+const PILL_TAB_HEIGHT: f32 = TAB_BAR_HEIGHT - 2. * PILL_TAB_VERTICAL_INSET;
+const PILL_TAB_COLOR_BORDER_OPACITY: Opacity = 60;
+const TAB_ICON_TILE_GLYPH_SIZE: f32 = 12.0;
+const TAB_ICON_TILE_PADDING: f32 = 3.0;
+const TAB_ICON_TILE_CORNER_RADIUS: f32 = 5.0;
+const TAB_ICON_TILE_TITLE_GAP: f32 = 6.0;
+
+/// Whether horizontal tabs render as rounded pills with a leading program icon.
+fn pill_tab_styling_enabled() -> bool {
+    FeatureFlag::LocalOnlyNoAccount.is_enabled()
+}
+
+/// What the leading icon tile of a pill tab shows, derived from the tab's
+/// focused pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabLeadingIcon {
+    /// A CLI agent (Claude Code, Codex, ...) is running in the focused terminal.
+    CliAgent(CLIAgent),
+    /// A Warp agent conversation is active in the focused terminal.
+    WarpAgent,
+    Settings,
+    Code,
+    CodeDiff,
+    File,
+    Notebook,
+    Terminal,
+}
+
+impl TabLeadingIcon {
+    fn for_tab(tab: &TabData, has_warp_agent: bool, app: &AppContext) -> Self {
+        let pane_group = tab.pane_group.as_ref(app);
+        let pane_type = pane_group.focused_pane_id(app).pane_type();
+        let cli_agent = if matches!(pane_type, IPaneType::Terminal) {
+            pane_group.focused_session_view(app).and_then(|view| {
+                CLIAgentSessionsModel::as_ref(app)
+                    .session(view.id())
+                    .map(|session| session.agent)
+            })
+        } else {
+            None
+        };
+        Self::from_pane(pane_type, cli_agent, has_warp_agent)
+    }
+
+    /// Picks the icon for a focused pane of `pane_type`. `cli_agent` and
+    /// `has_warp_agent` only matter for terminal panes; a CLI agent wins over
+    /// a Warp agent conversation.
+    fn from_pane(pane_type: IPaneType, cli_agent: Option<CLIAgent>, has_warp_agent: bool) -> Self {
+        match pane_type {
+            IPaneType::Terminal => match cli_agent {
+                Some(agent) => Self::CliAgent(agent),
+                None if has_warp_agent => Self::WarpAgent,
+                None => Self::Terminal,
+            },
+            IPaneType::Settings | IPaneType::EnvironmentManagement => Self::Settings,
+            IPaneType::Code => Self::Code,
+            IPaneType::CodeDiff => Self::CodeDiff,
+            IPaneType::Notebook => Self::Notebook,
+            IPaneType::File
+            | IPaneType::EnvVarCollection
+            | IPaneType::Workflow
+            | IPaneType::AIFact
+            | IPaneType::AIDocument
+            | IPaneType::CustomRouterEditor
+            | IPaneType::ExecutionProfileEditor
+            | IPaneType::GetStarted
+            | IPaneType::NetworkLog
+            | IPaneType::DeferredPlaceholder => Self::File,
+            #[cfg(test)]
+            IPaneType::Dummy => Self::Terminal,
+        }
+    }
+}
 
 /// Represents the user's manual tab-color selection state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1097,6 +1182,8 @@ pub struct TabComponent<'a> {
     /// (multi-tab menu vs single-tab menu).
     is_in_multi_tab_selection: bool,
     shortcut_hint_label: Option<String>,
+    /// Leading icon tile; `Some` only when pill tab styling is enabled.
+    leading_icon: Option<TabLeadingIcon>,
 }
 
 /// Structure that holds TabComponent styles.
@@ -1229,6 +1316,12 @@ impl<'a> TabComponent<'a> {
             Indicator::None
         };
 
+        let leading_icon = pill_tab_styling_enabled().then(|| {
+            let has_warp_agent =
+                active_pane_is_ambient_agent_session || Self::agent_indicator(tab, ctx).is_some();
+            TabLeadingIcon::for_tab(tab, has_warp_agent, ctx)
+        });
+
         let tooltip_message = Self::get_tooltip_message(&indicator, tab, ctx);
         let tooltip_directory = Self::get_tooltip_directory(&indicator, tab, ctx);
         let tooltip_git_branch = Self::get_tooltip_git_branch(&indicator, tab, ctx);
@@ -1266,6 +1359,7 @@ impl<'a> TabComponent<'a> {
             locator,
             is_in_multi_tab_selection: false,
             shortcut_hint_label,
+            leading_icon,
         }
     }
 
@@ -1465,14 +1559,16 @@ impl<'a> TabComponent<'a> {
         format!("tab_text_{}", self.tab_index)
     }
 
-    fn render_tab_content(&self) -> Box<dyn Element> {
+    fn render_tab_content(&self, is_hovered: bool) -> Box<dyn Element> {
         let styles = if self.is_active_tab() {
             self.styles.default.merge(self.styles.active)
         } else {
             self.styles.default
         };
         let font_style = styles.font_properties();
-        let font_color = styles.font_color.expect("Font color is set");
+        let font_color = self
+            .pill_title_color(is_hovered)
+            .unwrap_or_else(|| styles.font_color.expect("Font color is set"));
 
         if self.is_tab_being_renamed() {
             Align::new(
@@ -1518,6 +1614,63 @@ impl<'a> TabComponent<'a> {
             .with_color(font_color)
             .finish()
         }
+    }
+
+    /// Title color for pill tabs: inactive tabs are dimmed and brighten on
+    /// hover. `None` when pill styling is off or the tab is active, so the
+    /// regular tab styles apply.
+    fn pill_title_color(&self, is_hovered: bool) -> Option<ColorU> {
+        if self.leading_icon.is_none() || self.is_active_tab() {
+            return None;
+        }
+        let theme = self.appearance.theme();
+        let color = if is_hovered {
+            theme.main_text_color(theme.background())
+        } else {
+            theme.sub_text_color(theme.background())
+        };
+        Some(color.into_solid())
+    }
+
+    /// Renders the rounded icon tile that leads a pill tab. CLI agents use
+    /// their brand color and logo; everything else gets a neutral tile.
+    fn render_leading_icon_tile(&self, icon: TabLeadingIcon, is_hovered: bool) -> Box<dyn Element> {
+        let theme = self.appearance.theme();
+        let neutral_background = internal_colors::fg_overlay_2(theme);
+        let neutral_glyph: ThemeFill = self.pill_title_color(is_hovered).map_or_else(
+            || theme.main_text_color(theme.background()),
+            ThemeFill::Solid,
+        );
+        let (glyph, background, glyph_color) = match icon {
+            TabLeadingIcon::CliAgent(agent) => match (agent.icon(), agent.brand_color()) {
+                (Some(glyph), Some(brand_color)) => (
+                    glyph,
+                    ThemeFill::Solid(brand_color),
+                    ThemeFill::Solid(agent.brand_icon_color()),
+                ),
+                (Some(glyph), None) => (glyph, neutral_background, neutral_glyph),
+                (None, _) => (Icon::Terminal, neutral_background, neutral_glyph),
+            },
+            TabLeadingIcon::WarpAgent => (Icon::Agent, neutral_background, neutral_glyph),
+            TabLeadingIcon::Settings => (Icon::Gear, neutral_background, neutral_glyph),
+            TabLeadingIcon::Code => (Icon::Code2, neutral_background, neutral_glyph),
+            TabLeadingIcon::CodeDiff => (Icon::Diff, neutral_background, neutral_glyph),
+            TabLeadingIcon::File => (Icon::File, neutral_background, neutral_glyph),
+            TabLeadingIcon::Notebook => (Icon::Notebook, neutral_background, neutral_glyph),
+            TabLeadingIcon::Terminal => (Icon::Terminal, neutral_background, neutral_glyph),
+        };
+        Container::new(
+            ConstrainedBox::new(glyph.to_warpui_icon(glyph_color).finish())
+                .with_width(TAB_ICON_TILE_GLYPH_SIZE)
+                .with_height(TAB_ICON_TILE_GLYPH_SIZE)
+                .finish(),
+        )
+        .with_uniform_padding(TAB_ICON_TILE_PADDING)
+        .with_background(background)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(
+            TAB_ICON_TILE_CORNER_RADIUS,
+        )))
+        .finish()
     }
 
     /// Renders the close-button slot for the tab: the close button when
@@ -1791,8 +1944,11 @@ impl<'a> TabComponent<'a> {
         let theme = self.appearance.theme();
         let is_active = self.is_active_tab();
         let is_in_multi_tab_selection = self.is_in_multi_tab_selection;
+        let pill_styling = self.leading_icon.is_some();
 
-        let (background_color, border_fill) = if FeatureFlag::NewTabStyling.is_enabled() {
+        let (background_color, border_fill) = if FeatureFlag::NewTabStyling.is_enabled()
+            || pill_styling
+        {
             // If there is a custom tab background, we overlay it with varying opacities.
             let bg = if let Some(custom_background) = self.styles.background {
                 let base_opacity = if is_active || (is_in_multi_tab_selection && is_hovered) {
@@ -1867,19 +2023,46 @@ impl<'a> TabComponent<'a> {
             (bg, border)
         };
 
+        // Pill tabs: only the active tab gets a (low-contrast) border; others
+        // keep a transparent one so the layout doesn't shift on activation.
+        let pill_border: ThemeFill = if !is_active {
+            ThemeFill::Solid(ColorU::transparent_black())
+        } else if let Some(custom_background) = self.styles.background {
+            ThemeFill::Solid(coloru_with_opacity(
+                most_opaque_color(custom_background),
+                PILL_TAB_COLOR_BORDER_OPACITY,
+            ))
+        } else {
+            internal_colors::fg_overlay_3(theme)
+        };
+
         let build_full_content = |reserve_pin_space: bool| -> Box<dyn Element> {
             let mut flex_row = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::Center)
+                .with_main_axis_alignment(if pill_styling {
+                    MainAxisAlignment::Start
+                } else {
+                    MainAxisAlignment::Center
+                })
                 .with_cross_axis_alignment(warpui::elements::CrossAxisAlignment::Center);
+            if let Some(leading_icon) = self.leading_icon {
+                flex_row.add_child(
+                    Container::new(self.render_leading_icon_tile(leading_icon, is_hovered))
+                        .with_margin_right(TAB_ICON_TILE_TITLE_GAP)
+                        .finish(),
+                );
+            }
             if let Some(indicator) = self.render_indicator() {
                 flex_row.add_child(indicator);
             }
             flex_row.add_child(
                 Shrinkable::new(
                     1.0,
-                    SavePosition::new(self.render_tab_content(), &self.tab_text_position_id())
-                        .finish(),
+                    SavePosition::new(
+                        self.render_tab_content(is_hovered),
+                        &self.tab_text_position_id(),
+                    )
+                    .finish(),
                 )
                 .finish(),
             );
@@ -1898,12 +2081,17 @@ impl<'a> TabComponent<'a> {
             // Pad inside the Stack so the close-button overlay (anchored to
             // the Stack) stays vertically centered within the visible pill.
             if self.grouped_member {
-                container = container.with_vertical_padding(5.);
+                // The 18px icon tile is taller than the title text, so pill
+                // tabs trim the padding to keep grouped members inside the bar.
+                container = container.with_vertical_padding(if pill_styling { 3. } else { 5. });
             }
             container.finish()
         };
 
-        let compact_icon = {
+        let compact_icon = if let Some(leading_icon) = self.leading_icon {
+            // Pill tabs show just the icon tile when too narrow for a title.
+            self.render_leading_icon_tile(leading_icon, is_hovered)
+        } else {
             match self.render_indicator() {
                 Some(indicator) => indicator,
                 _ => {
@@ -1925,12 +2113,14 @@ impl<'a> TabComponent<'a> {
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_main_axis_alignment(MainAxisAlignment::Center)
                 .with_cross_axis_alignment(warpui::elements::CrossAxisAlignment::Center)
-                .with_child(
+                .with_child(if pill_styling {
+                    compact_icon
+                } else {
                     ConstrainedBox::new(compact_icon)
                         .with_max_width(TAB_INDICATOR_HEIGHT)
                         .with_max_height(TAB_INDICATOR_HEIGHT)
-                        .finish(),
-                )
+                        .finish()
+                })
                 .finish(),
         )
         .finish();
@@ -1959,7 +2149,7 @@ impl<'a> TabComponent<'a> {
         // The old code always used a negative offset, which I (Harry) think is wrong for the left-side case (pushes outward).
         // We preserve that behavior in the flag-OFF path out of an abundance of caution to avoid breaking existing functionality.
         let (parent_anchor, child_anchor, horizontal_inset) =
-            if FeatureFlag::NewTabStyling.is_enabled() {
+            if FeatureFlag::NewTabStyling.is_enabled() || pill_styling {
                 if FeatureFlag::TabCloseButtonOnLeft.is_enabled()
                     && matches!(self.close_button_position, TabCloseButtonPosition::Left)
                 {
@@ -2092,33 +2282,56 @@ impl<'a> TabComponent<'a> {
             };
         }
 
-        let mut tab = Container::new(stack)
-            .with_vertical_padding(2.)
-            .with_background(background_color);
-        if FeatureFlag::NewTabStyling.is_enabled() {
-            let is_first_tab = self.tab_index == 0;
-            tab = tab.with_border(
-                Border::all(1.)
-                    // We only include a left border on the very first tab to avoid double borders.
-                    .with_sides(false, is_first_tab, false, true)
-                    .with_border_fill(border_fill),
-            );
+        let tab = if pill_styling {
+            // Rounded pill inset inside the bar; the inset stays inside the
+            // tab's hover/click/drop area so hit-testing is unchanged. No
+            // divider borders between pills.
+            let pill = Container::new(Align::new(stack).finish())
+                .with_background(background_color)
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(
+                    PILL_TAB_CORNER_RADIUS,
+                )))
+                .with_border(Border::all(1.).with_border_fill(pill_border))
+                .finish();
+            Container::new(
+                ConstrainedBox::new(pill)
+                    .with_height(PILL_TAB_HEIGHT)
+                    .finish(),
+            )
+            .with_vertical_padding(PILL_TAB_VERTICAL_INSET)
+            .with_horizontal_padding(PILL_TAB_HORIZONTAL_INSET)
         } else {
-            tab = tab
-                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.0)))
-                .with_border(Border::all(1.).with_border_fill(border_fill));
-        }
+            let tab = Container::new(stack)
+                .with_vertical_padding(2.)
+                .with_background(background_color);
+            if FeatureFlag::NewTabStyling.is_enabled() {
+                let is_first_tab = self.tab_index == 0;
+                tab.with_border(
+                    Border::all(1.)
+                        // We only include a left border on the very first tab to avoid double borders.
+                        .with_sides(false, is_first_tab, false, true)
+                        .with_border_fill(border_fill),
+                )
+            } else {
+                tab.with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.0)))
+                    .with_border(Border::all(1.).with_border_fill(border_fill))
+            }
+        };
 
         // If the tab is being dragged, add an opaque background behind it
         if is_tab_dragging {
-            Container::new(tab.finish())
-                .with_background_color(
-                    self.ui_builder
-                        .warp_theme()
-                        .background()
-                        .into_solid_bias_top_color(),
-                )
-                .finish()
+            let mut dragged = Container::new(tab.finish()).with_background_color(
+                self.ui_builder
+                    .warp_theme()
+                    .background()
+                    .into_solid_bias_top_color(),
+            );
+            if pill_styling {
+                dragged = dragged.with_corner_radius(CornerRadius::with_all(Radius::Pixels(
+                    PILL_TAB_CORNER_RADIUS,
+                )));
+            }
+            dragged.finish()
         } else if self.for_drag_ghost {
             // The chip overlay is a purely visual snapshot of the source tab.
             // It must not act as a drop target — both because that's not
@@ -2135,6 +2348,15 @@ impl<'a> TabComponent<'a> {
             )
             .finish()
         }
+    }
+}
+
+/// The most opaque solid color of a (possibly gradient) theme fill.
+fn most_opaque_color(fill: ThemeFill) -> ColorU {
+    match fill {
+        ThemeFill::Solid(color) => color,
+        ThemeFill::VerticalGradient(gradient) => gradient.get_most_opaque(),
+        ThemeFill::HorizontalGradient(gradient) => gradient.get_most_opaque(),
     }
 }
 
@@ -2400,7 +2622,7 @@ impl UiComponent for TabComponent<'_> {
             let tab_with_drag: Box<dyn Element> = draggable.finish();
             SavePosition::new(tab_with_drag, &tab_position_id(tab_index)).finish()
         };
-        if FeatureFlag::NewTabStyling.is_enabled() {
+        if FeatureFlag::NewTabStyling.is_enabled() || pill_tab_styling_enabled() {
             Shrinkable::new(1.0, full_tab)
         } else {
             Shrinkable::new(

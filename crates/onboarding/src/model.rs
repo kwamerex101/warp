@@ -205,15 +205,26 @@ impl OnboardingStateModel {
         workspace_enforces_autonomy: bool,
         auth_state: OnboardingAuthState,
     ) -> Self {
+        // The local-only build never uses Warp's own AI plans: AI comes from the
+        // user's local CLIs, so the choice is pinned to third-party.
+        let local_only = warp_features::FeatureFlag::LocalOnlyNoAccount.is_enabled();
+        let agent_settings = AgentDevelopmentSettings {
+            disable_oz: local_only,
+            ..AgentDevelopmentSettings::default()
+        };
         Self {
             step: OnboardingStep::Intro,
             intention: OnboardingIntention::AgentDrivenDevelopment,
-            agent_settings: AgentDevelopmentSettings::default(),
+            agent_settings,
             ui_customization: UICustomizationSettings::agent_defaults(),
             models,
             default_model_id,
             workspace_enforces_autonomy,
-            ai_setup_choice: AiSetupChoice::default(),
+            ai_setup_choice: if local_only {
+                AiSetupChoice::ThirdParty
+            } else {
+                AiSetupChoice::default()
+            },
             ai_access_choice: AiAccessChoice::default(),
             auth_state,
             offer_variant: None,
@@ -322,7 +333,10 @@ impl OnboardingStateModel {
         choice: AiSetupChoice,
         ctx: &mut ModelContext<Self>,
     ) {
-        if self.ai_setup_choice == choice {
+        // Pinned to third-party in the local-only build (see `new`).
+        if warp_features::FeatureFlag::LocalOnlyNoAccount.is_enabled()
+            || self.ai_setup_choice == choice
+        {
             return;
         }
         send_telemetry_from_ctx!(
@@ -448,7 +462,12 @@ impl OnboardingStateModel {
         match self.no_ai_confirmation.take() {
             Some(NoAiConfirmationSource::Intention) => {
                 self.set_intention(OnboardingIntention::AgentDrivenDevelopment, ctx);
-                self.set_step(OnboardingStep::AiSetup, ctx);
+                let next_step = if warp_features::FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+                    OnboardingStep::ThirdParty
+                } else {
+                    OnboardingStep::AiSetup
+                };
+                self.set_step(next_step, ctx);
             }
             None => {
                 ctx.emit(OnboardingStateEvent::NoAiConfirmationChanged);
@@ -621,6 +640,8 @@ impl OnboardingStateModel {
     }
 
     pub(crate) fn set_disable_oz(&mut self, value: bool, ctx: &mut ModelContext<Self>) {
+        // Oz stays disabled in the local-only build.
+        let value = value || warp_features::FeatureFlag::LocalOnlyNoAccount.is_enabled();
         if self.agent_settings.disable_oz == value {
             return;
         }
@@ -816,6 +837,7 @@ impl OnboardingStateModel {
         use warp_features::FeatureFlag;
         let account_first = FeatureFlag::AccountFirstOnboarding.is_enabled();
         let agent_intention = matches!(self.intention, OnboardingIntention::AgentDrivenDevelopment);
+        let local_only = FeatureFlag::LocalOnlyNoAccount.is_enabled();
 
         let prev = if account_first {
             match self.step {
@@ -828,6 +850,26 @@ impl OnboardingStateModel {
                 | OnboardingStep::Agent
                 | OnboardingStep::AiAccess
                 | OnboardingStep::ThirdParty => Some(OnboardingStep::Intro),
+            }
+        } else if local_only {
+            // No Warp AI plan slides: Intro, Intention, ThirdParty (agent only),
+            // Customize, ThemePicker.
+            match self.step {
+                OnboardingStep::Intro => None,
+                OnboardingStep::Intention => Some(OnboardingStep::Intro),
+                OnboardingStep::AiSetup
+                | OnboardingStep::Agent
+                | OnboardingStep::AiAccess
+                | OnboardingStep::ThirdParty => Some(OnboardingStep::Intention),
+                OnboardingStep::Customize => {
+                    if agent_intention {
+                        Some(OnboardingStep::ThirdParty)
+                    } else {
+                        Some(OnboardingStep::Intention)
+                    }
+                }
+                OnboardingStep::ThemePicker => Some(OnboardingStep::Customize),
+                OnboardingStep::PostAuthOffer => None,
             }
         } else {
             match self.step {
@@ -864,6 +906,7 @@ impl OnboardingStateModel {
     pub(crate) fn next(&mut self, ctx: &mut ModelContext<Self>) {
         use warp_features::FeatureFlag;
         let account_first = FeatureFlag::AccountFirstOnboarding.is_enabled();
+        let local_only = FeatureFlag::LocalOnlyNoAccount.is_enabled();
         let is_last_step = matches!(
             self.step,
             OnboardingStep::ThemePicker | OnboardingStep::PostAuthOffer
@@ -895,10 +938,19 @@ impl OnboardingStateModel {
                 OnboardingStep::Intro => self.set_step(OnboardingStep::Intention, ctx),
                 OnboardingStep::Intention => match self.intention {
                     OnboardingIntention::Terminal => self.set_step(OnboardingStep::Customize, ctx),
+                    OnboardingIntention::AgentDrivenDevelopment if local_only => {
+                        self.set_step(OnboardingStep::ThirdParty, ctx)
+                    }
                     OnboardingIntention::AgentDrivenDevelopment => {
                         self.set_step(OnboardingStep::AiSetup, ctx)
                     }
                 },
+                // Warp AI plan slides are never shown in the local-only build.
+                OnboardingStep::AiSetup | OnboardingStep::Agent | OnboardingStep::AiAccess
+                    if local_only =>
+                {
+                    self.set_step(OnboardingStep::ThirdParty, ctx)
+                }
                 OnboardingStep::AiSetup => match self.ai_setup_choice {
                     AiSetupChoice::WarpAgent => self.set_step(OnboardingStep::Agent, ctx),
                     AiSetupChoice::ThirdParty => self.set_step(OnboardingStep::ThirdParty, ctx),
@@ -977,6 +1029,22 @@ impl OnboardingStateModel {
         }
 
         let is_terminal = matches!(self.intention, OnboardingIntention::Terminal);
+
+        if !is_terminal && FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            // Intention -> ThirdParty -> Customize -> ThemePicker.
+            let step_index = match self.step {
+                OnboardingStep::Intro
+                | OnboardingStep::Intention
+                | OnboardingStep::PostAuthOffer => 0,
+                OnboardingStep::AiSetup
+                | OnboardingStep::Agent
+                | OnboardingStep::AiAccess
+                | OnboardingStep::ThirdParty => 1,
+                OnboardingStep::Customize => 2,
+                OnboardingStep::ThemePicker => 3,
+            };
+            return (step_index, 4);
+        }
 
         // The Warp Agent path has the extra "Choose how to access AI" step, so it
         // is one longer than the third-party-agent path.

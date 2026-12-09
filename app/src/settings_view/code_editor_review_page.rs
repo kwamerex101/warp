@@ -4,9 +4,9 @@ use ::settings::{Setting as _, ToggleableSetting as _};
 use warp_core::send_telemetry_from_ctx;
 use warp_core::ui::appearance::Appearance;
 use warp_errors::report_if_error;
-use warpui::elements::Element;
 #[cfg(feature = "local_fs")]
 use warpui::elements::{ChildView, Empty};
+use warpui::elements::{Container, Element, Flex, ParentElement};
 use warpui::keymap::ContextPredicate;
 use warpui::ui_components::components::UiComponent;
 use warpui::ui_components::switch::SwitchStateHandle;
@@ -20,6 +20,7 @@ use super::settings_page::{
     MatchData, PageTitle, PageType, SettingsPageMeta, SettingsPageViewHandle, SettingsWidget,
     render_body_item, render_dropdown_item,
 };
+use super::visual_options::{line_numbers_sample, render_live_sample, visual_settings_enabled};
 use super::{
     LocalOnlyIconState, SettingsAction, SettingsSection, ToggleSettingActionPair, ToggleState,
     flags,
@@ -716,9 +717,9 @@ impl SettingsWidget for CodeEditorLineNumberModeWidget {
         &self,
         view: &Self::View,
         appearance: &Appearance,
-        _app: &AppContext,
+        app: &AppContext,
     ) -> Box<dyn Element> {
-        render_dropdown_item(
+        let dropdown = render_dropdown_item(
             appearance,
             "Code editor line numbers:",
             None,
@@ -726,6 +727,27 @@ impl SettingsWidget for CodeEditorLineNumberModeWidget {
             LocalOnlyIconState::Hidden,
             None,
             &view.code_editor_line_number_mode_dropdown,
-        )
+        );
+        if !visual_settings_enabled() {
+            return dropdown;
+        }
+        let relative = match *AppEditorSettings::as_ref(app)
+            .code_editor_line_number_mode
+            .value()
+        {
+            CodeEditorLineNumberMode::Absolute => false,
+            CodeEditorLineNumberMode::Relative => true,
+        };
+        Flex::column()
+            .with_child(Container::new(dropdown).with_margin_bottom(8.).finish())
+            .with_child(render_live_sample(
+                line_numbers_sample(
+                    appearance.theme(),
+                    appearance.monospace_font_family(),
+                    relative,
+                ),
+                appearance,
+            ))
+            .finish()
     }
 }

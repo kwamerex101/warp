@@ -3,6 +3,42 @@ use std::collections::HashSet;
 use warp_core::channel::ChannelState;
 use warp_features::*;
 
+/// Flags forced off in the personal `local_only_no_account` build: account-first
+/// onboarding plus every cloud-agent surface, since that build never signs in.
+#[cfg(feature = "local_only_no_account")]
+const LOCAL_ONLY_DISABLED_FLAGS: &[FeatureFlag] = &[
+    FeatureFlag::AccountFirstOnboarding,
+    FeatureFlag::CloudEnvironments,
+    FeatureFlag::CloudRunners,
+    FeatureFlag::CloudAgentRunners,
+    FeatureFlag::CloudAgentExecutionConfig,
+    FeatureFlag::SyncAmbientPlans,
+    FeatureFlag::AmbientAgentsCommandLine,
+    FeatureFlag::AmbientAgentsImageUpload,
+    FeatureFlag::ScheduledAmbientAgents,
+    FeatureFlag::CloudConversations,
+    FeatureFlag::AmbientAgentsRTC,
+    FeatureFlag::CloudMode,
+    FeatureFlag::CloudModeFromLocalSession,
+    FeatureFlag::CloudModeImageContext,
+    FeatureFlag::CloudModeSetupV2,
+    FeatureFlag::OzLaunchModal,
+    FeatureFlag::OzHandoff,
+    FeatureFlag::HandoffLocalCloud,
+    // Additional cloud-only flags found in warp_features docs.
+    FeatureFlag::CloudModeHostSelector,
+    FeatureFlag::CloudModeInputV2,
+    FeatureFlag::HandoffCloudCloud,
+    FeatureFlag::CloudAgentShellRespawn,
+    FeatureFlag::PeriodicHandoffCheckpoints,
+    FeatureFlag::CreateEnvironmentSlashCommand,
+    FeatureFlag::CwdScopedCloudSkills,
+    FeatureFlag::PreviewUrlsMcp,
+    FeatureFlag::GitMirrorCache,
+    FeatureFlag::FactoryDeferredRepositories,
+    FeatureFlag::FactorySkillReferences,
+];
+
 /// Mark all features which should be enabled on the current channel as enabled.
 /// This sets global feature flag state and should never be called in a unit test.
 pub fn init_feature_flags() {
@@ -373,6 +409,8 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::ComputerUseMcp,
         #[cfg(feature = "local_claude_codex_child_harnesses")]
         FeatureFlag::LocalClaudeCodexChildHarnesses,
+        #[cfg(feature = "local_only_no_account")]
+        FeatureFlag::LocalOnlyNoAccount,
         #[cfg(feature = "team_api_keys")]
         FeatureFlag::TeamApiKeys,
         #[cfg(feature = "named_agents")]
@@ -554,6 +592,12 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         #[cfg(feature = "acp_harness")]
         FeatureFlag::AcpHarness,
     ]);
+
+    // Applied last so it also overrides channel and release-bundle flags.
+    #[cfg(feature = "local_only_no_account")]
+    for flag in LOCAL_ONLY_DISABLED_FLAGS {
+        flags.remove(flag);
+    }
 
     flags
 }

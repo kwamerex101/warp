@@ -124,6 +124,11 @@ pub enum GridHighlightedLink {
         link: WithinModel<Link>,
         uri: String,
     },
+    /// `[Image #N]` token for an image pasted into a CLI agent.
+    AgentImage {
+        link: WithinModel<Link>,
+        number: u32,
+    },
 }
 
 impl GridHighlightedLink {
@@ -133,6 +138,7 @@ impl GridHighlightedLink {
             #[cfg(feature = "local_fs")]
             GridHighlightedLink::File(file_link) => file_link.contains(position),
             GridHighlightedLink::Hyperlink { link, .. } => link.contains(position),
+            GridHighlightedLink::AgentImage { link, .. } => link.contains(position),
         }
     }
 
@@ -152,6 +158,7 @@ impl GridHighlightedLink {
             GridHighlightedLink::File(_) => "Open file",
             GridHighlightedLink::Url(_) => "Open link",
             GridHighlightedLink::Hyperlink { .. } => "Open link",
+            GridHighlightedLink::AgentImage { .. } => "Open image",
         }
     }
 }
@@ -172,6 +179,9 @@ impl Serialize for GridHighlightedLink {
             GridHighlightedLink::Hyperlink { .. } => {
                 serializer.serialize_unit_variant("HighlightedLink", 2, "Hyperlink")
             }
+            GridHighlightedLink::AgentImage { .. } => {
+                serializer.serialize_unit_variant("HighlightedLink", 3, "AgentImage")
+            }
         }
     }
 }
@@ -185,6 +195,10 @@ impl TryFrom<GridHighlightedLink> for Link {
             #[cfg(feature = "local_fs")]
             GridHighlightedLink::File(WithinModel::AltScreen(file_link)) => Ok(file_link.link),
             GridHighlightedLink::Hyperlink {
+                link: WithinModel::AltScreen(link),
+                ..
+            }
+            | GridHighlightedLink::AgentImage {
                 link: WithinModel::AltScreen(link),
                 ..
             } => Ok(link),
@@ -206,6 +220,10 @@ impl TryFrom<GridHighlightedLink> for WithinBlock<Link> {
                 Ok(file_link.map(|file_link| file_link.link))
             }
             GridHighlightedLink::Hyperlink {
+                link: WithinModel::BlockList(link),
+                ..
+            }
+            | GridHighlightedLink::AgentImage {
                 link: WithinModel::BlockList(link),
                 ..
             } => Ok(link),
@@ -300,6 +318,9 @@ impl HighlightedLinkOption {
                 }
             },
             GridHighlightedLink::Hyperlink {
+                link: within_model, ..
+            }
+            | GridHighlightedLink::AgentImage {
                 link: within_model, ..
             } => match within_model {
                 WithinModel::BlockList(within_block) => {
@@ -404,7 +425,7 @@ impl super::TerminalView {
             new_cursor_shape = Some(Cursor::Arrow);
         }
 
-        let (hyperlink_at_point, url_at_point, new_fragment_boundary) = {
+        let (hyperlink_at_point, url_at_point, agent_image_at_point, new_fragment_boundary) = {
             let model = self.model.lock();
             // OSC 8 wins over auto-detected URLs on the same cell, so check for
             // a hyperlink first and only run the urlocator scan when no OSC 8
@@ -415,9 +436,15 @@ impl super::TerminalView {
             } else {
                 None
             };
+            let agent_image_at_point = if hyperlink_at_point.is_none() && url_at_point.is_none() {
+                self.agent_image_link_at_point(&model, position)
+            } else {
+                None
+            };
             (
                 hyperlink_at_point,
                 url_at_point,
+                agent_image_at_point,
                 model.fragment_boundary_at_point(position),
             )
         };
@@ -425,22 +452,28 @@ impl super::TerminalView {
         match (
             hyperlink_at_point,
             url_at_point,
+            agent_image_at_point,
             &self.last_hover_fragment_boundary,
         ) {
-            (Some((link, uri)), _, _) => {
+            (Some((link, uri)), _, _, _) => {
                 self.highlighted_link.set(
                     GridHighlightedLink::Hyperlink { link, uri },
                     &mut self.model.lock(),
                 );
                 new_cursor_shape = Some(Cursor::PointingHand);
             }
-            (None, Some(url), _) => {
+            (None, Some(url), _, _) => {
                 self.highlighted_link
                     .set(GridHighlightedLink::Url(url), &mut self.model.lock());
                 new_cursor_shape = Some(Cursor::PointingHand);
             }
+            (None, None, Some(agent_image), _) => {
+                self.highlighted_link
+                    .set(agent_image, &mut self.model.lock());
+                new_cursor_shape = Some(Cursor::PointingHand);
+            }
             // Only scan for links if the mouse hovered on a new word.
-            (_, _, Some(last_hover_fragment_boundary))
+            (_, _, _, Some(last_hover_fragment_boundary))
                 if !last_hover_fragment_boundary.contains(position) =>
             {
                 // Use try_send to return an error directly when the channel is full
@@ -451,7 +484,7 @@ impl super::TerminalView {
                 });
             }
             // If there's no last hover fragment boundary, we scan for links.
-            (_, _, None) => {
+            (_, _, _, None) => {
                 let _ = self.find_link_tx.try_send(FindLinkArg {
                     position: *position,
                     from_editor,
@@ -519,6 +552,9 @@ impl super::TerminalView {
             }
             GridHighlightedLink::Hyperlink { uri, .. } => {
                 self.open_hyperlink_uri(uri, ctx);
+            }
+            GridHighlightedLink::AgentImage { number, .. } => {
+                self.open_agent_image_in_lightbox(*number, ctx);
             }
         };
     }
@@ -782,6 +818,9 @@ impl super::TerminalView {
         link_result: Option<GridHighlightedLink>,
         ctx: &mut ViewContext<Self>,
     ) {
+        if let Some(GridHighlightedLink::File(file_link)) = &link_result {
+            self.request_file_preview(&file_link.get_inner().absolute_path, ctx);
+        }
         let mut model = self.model.lock();
         if self.highlighted_link.take(&mut model).is_some() {
             ctx.reset_cursor();

@@ -10852,7 +10852,7 @@ impl Input {
                     }
                 }
 
-                if AISettings::as_ref(ctx).is_any_ai_enabled(ctx)
+                if AISettings::as_ref(ctx).is_ai_command_search_enabled(ctx)
                     && *InputSettings::as_ref(ctx).enable_ai_command_search_hash_trigger
                     && self.editor_starts_with_command_search_trigger(ctx)
                     && *edit_origin == EditOrigin::UserTyped
@@ -16603,6 +16603,9 @@ impl Input {
     fn show_ai_command_search(&mut self, ctx: &mut ViewContext<Input>) {
         // Should not show ai command search for read-only viewers
         if self.model.lock().shared_session_status().is_reader() {
+            return;
+        }
+        if !AISettings::as_ref(ctx).is_ai_command_search_enabled(ctx) {
             return;
         }
         // If the editor doesn't contain the necessary trigger for AI command

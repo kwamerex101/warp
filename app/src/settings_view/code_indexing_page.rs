@@ -764,25 +764,28 @@ impl SettingsWidget for CodePageWidget {
         // Main "Code" header
         content.add_child(self.render_code_header(appearance));
 
-        // Initialization Settings section
-        content.add_child(render_separator(appearance));
-        content.add_child(self.render_initialization_settings_header(appearance));
-        content.add_child(self.render_codebase_indexing_toggle_row(
-            global_ai_enabled,
-            view.window_id,
-            appearance,
-            app,
-        ));
-        content.add_child(self.render_settings_subtext(
-            global_ai_enabled,
-            CODEBASE_INDEX_DESCRIPTION,
-            appearance,
-        ));
-        content.add_child(self.render_settings_subtext(
-            global_ai_enabled,
-            WARP_INDEXING_IGNORE_DESCRIPTION,
-            appearance,
-        ));
+        // Initialization Settings section. Codebase indexing needs Warp's server, so the
+        // local-only build has no indexing settings.
+        if !FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            content.add_child(render_separator(appearance));
+            content.add_child(self.render_initialization_settings_header(appearance));
+            content.add_child(self.render_codebase_indexing_toggle_row(
+                global_ai_enabled,
+                view.window_id,
+                appearance,
+                app,
+            ));
+            content.add_child(self.render_settings_subtext(
+                global_ai_enabled,
+                CODEBASE_INDEX_DESCRIPTION,
+                appearance,
+            ));
+            content.add_child(self.render_settings_subtext(
+                global_ai_enabled,
+                WARP_INDEXING_IGNORE_DESCRIPTION,
+                appearance,
+            ));
+        }
 
         let codebase_context_enabled = UserWorkspaces::as_ref(app).is_codebase_context_enabled(app);
         if global_ai_enabled && codebase_context_enabled {
@@ -2198,40 +2201,44 @@ impl SettingsWidget for CodeIndexingPageWidget {
 
         let mut content = Flex::column();
 
-        // Codebase indexing toggle using render_body_item for consistent styling
-        let switch = ui_builder
-            .switch(self.inner.switch_state.clone())
-            .check(codebase_context_enabled);
-        let disabled_tooltip_text =
-            codebase_indexing_tooltip_text(global_ai_enabled, view.window_id, app);
+        // Codebase indexing needs Warp's server, so the local-only build has no indexing
+        // toggle. `codebase_context_enabled` is always false there, which also hides
+        // auto-indexing below.
+        if !FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            let switch = ui_builder
+                .switch(self.inner.switch_state.clone())
+                .check(codebase_context_enabled);
+            let disabled_tooltip_text =
+                codebase_indexing_tooltip_text(global_ai_enabled, view.window_id, app);
 
-        let toggle_element = if let Some(tooltip_text) = disabled_tooltip_text {
-            switch
-                .with_tooltip(TooltipConfig {
-                    text: tooltip_text,
-                    styles: ui_builder.default_tool_tip_styles(),
-                })
-                .disable()
-                .build()
-                .finish()
-        } else {
-            switch
-                .build()
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(CodeIndexingPageAction::ToggleCodebaseContext);
-                })
-                .finish()
-        };
+            let toggle_element = if let Some(tooltip_text) = disabled_tooltip_text {
+                switch
+                    .with_tooltip(TooltipConfig {
+                        text: tooltip_text,
+                        styles: ui_builder.default_tool_tip_styles(),
+                    })
+                    .disable()
+                    .build()
+                    .finish()
+            } else {
+                switch
+                    .build()
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeIndexingPageAction::ToggleCodebaseContext);
+                    })
+                    .finish()
+            };
 
-        content.add_child(render_body_item::<CodeIndexingPageAction>(
-            CODEBASE_INDEXING_LABEL.into(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            toggle_element,
-            Some(CODEBASE_INDEX_DESCRIPTION.into()),
-        ));
+            content.add_child(render_body_item::<CodeIndexingPageAction>(
+                CODEBASE_INDEXING_LABEL.into(),
+                None,
+                LocalOnlyIconState::Hidden,
+                ToggleState::Enabled,
+                appearance,
+                toggle_element,
+                Some(CODEBASE_INDEX_DESCRIPTION.into()),
+            ));
+        }
 
         // Auto-indexing toggle (only shown when codebase indexing is enabled)
         if global_ai_enabled && codebase_context_enabled {

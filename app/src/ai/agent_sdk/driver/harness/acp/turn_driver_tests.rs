@@ -1355,6 +1355,34 @@ fn a_follow_up_mid_turn_cancels_the_turn_then_prompts_with_an_interruption_note(
 }
 
 #[test]
+fn releasing_the_sinks_during_a_turn_ends_the_driver_once_the_turn_ends() {
+    let (driver, mut mapper, fixture) = start_default();
+    let Fixture {
+        mut agent,
+        follow_ups,
+        cancels,
+        host,
+        connection: _connection,
+        flush_gate: _flush_gate,
+        ..
+    } = fixture;
+    let script = async {
+        let first = agent.next_prompt().await;
+        // The pane starts another session, which replaces this one's sinks.
+        drop((follow_ups, cancels));
+        agent.send_chunk("still working").await;
+        agent.respond(&first, "end_turn").await;
+        host.wait_for(|events| matches!(events.last(), Some(HostEvent::Stopped)))
+            .await;
+        // The agent is still connected, so only the released sinks can have ended the driver.
+        agent
+    };
+    let (_agent, ()) = block_on(join(script, driver.run(&mut mapper)));
+
+    assert_eq!(host.texts_on(&host.streams()[0]), vec!["still working"]);
+}
+
+#[test]
 fn a_follow_up_between_turns_is_sent_without_a_cancel() {
     let (driver, mut mapper, mut fixture) = start_default();
     let script = async {

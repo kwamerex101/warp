@@ -3,6 +3,7 @@ use cloud_objects::ids::ServerId;
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_features::FeatureFlag;
 use warp_server_auth::auth_state::AuthStateProvider;
 use warpui::elements::{
     ConstrainedBox, Container, CrossAxisAlignment, Flex, FormattedTextElement,
@@ -255,6 +256,10 @@ impl PromptAlertView {
     }
 
     pub fn determine_state<S: TeamScope + ?Sized>(scope: &S, app: &AppContext) -> PromptAlertState {
+        // The local-only build has no Warp server, credits or plan to warn about.
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            return PromptAlertState::NoAlert;
+        }
         // First, if the user is offline, no AI features will work.
         if !NetworkStatus::as_ref(app).is_online() {
             return PromptAlertState::NoConnection;

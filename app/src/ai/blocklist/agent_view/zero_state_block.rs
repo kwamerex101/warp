@@ -425,8 +425,15 @@ impl View for AgentViewZeroStateBlock {
                 local_description += &format!(" in `{location_label}`");
             }
 
+            // The local-only build runs conversations on the user's own CLI agent.
+            let title = if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+                let backend = AISettings::as_ref(app).local_agent_backend();
+                format!("New {} conversation", backend.display_name())
+            } else {
+                "New Warp Agent conversation".to_owned()
+            };
             HeaderProps {
-                title: "New Warp Agent conversation".into(),
+                title: title.into(),
                 description: AgentViewDescription::PlainText(vec![local_description.into()]),
                 icon: IconWithStatusVariant::OzAgent {
                     status: None,
@@ -734,58 +741,60 @@ fn render_body(props: ZeroStateBodyProps<'_>, app: &AppContext) -> Vec<Box<dyn E
             vec![recent_conversations_section]
         }
         _ => {
-            let mut body_items = vec![
-                render_standard_message(
-                    Message::new(vec![MessageItem::clickable(
-                        vec![
-                            MessageItem::keystroke(
-                                ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone(),
-                            ),
-                            MessageItem::text("start a new agent conversation"),
-                        ],
-                        |ctx| {
-                            ctx.dispatch_typed_action(TerminalAction::StartNewAgentConversation {
-                                origin: AgentViewEntryOrigin::Input {
-                                    was_prompt_autodetected: false,
-                                },
-                            });
-                        },
-                        state_handles.start_new_conversation.clone(),
-                    )]),
-                    app,
-                ),
-                render_standard_message(
-                    Message::new(vec![MessageItem::clickable(
-                        vec![
-                            MessageItem::keystroke(
-                                ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone(),
-                            ),
-                            MessageItem::text("start a new cloud agent conversation"),
-                        ],
-                        |ctx| {
-                            ctx.dispatch_typed_action(TerminalAction::EnterCloudAgentView);
-                        },
-                        state_handles.start_cloud_conversation.clone(),
-                    )]),
-                    app,
-                ),
-                render_standard_message(
-                    Message::new(vec![MessageItem::clickable(
-                        vec![
-                            MessageItem::keystroke(Keystroke {
-                                key: "/model".to_owned(),
-                                ..Default::default()
-                            }),
-                            MessageItem::text("switch model"),
-                        ],
-                        |ctx| {
-                            ctx.dispatch_typed_action(TerminalAction::OpenModelSelector);
-                        },
-                        state_handles.switch_model.clone(),
-                    )]),
-                    app,
-                ),
-            ];
+            let mut body_items = vec![render_standard_message(
+                Message::new(vec![MessageItem::clickable(
+                    vec![
+                        MessageItem::keystroke(ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone()),
+                        MessageItem::text("start a new agent conversation"),
+                    ],
+                    |ctx| {
+                        ctx.dispatch_typed_action(TerminalAction::StartNewAgentConversation {
+                            origin: AgentViewEntryOrigin::Input {
+                                was_prompt_autodetected: false,
+                            },
+                        });
+                    },
+                    state_handles.start_new_conversation.clone(),
+                )]),
+                app,
+            )];
+            // Cloud agents and Warp's model picker need Warp's server, which the local-only
+            // build has none of.
+            if !FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+                body_items.extend([
+                    render_standard_message(
+                        Message::new(vec![MessageItem::clickable(
+                            vec![
+                                MessageItem::keystroke(
+                                    ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone(),
+                                ),
+                                MessageItem::text("start a new cloud agent conversation"),
+                            ],
+                            |ctx| {
+                                ctx.dispatch_typed_action(TerminalAction::EnterCloudAgentView);
+                            },
+                            state_handles.start_cloud_conversation.clone(),
+                        )]),
+                        app,
+                    ),
+                    render_standard_message(
+                        Message::new(vec![MessageItem::clickable(
+                            vec![
+                                MessageItem::keystroke(Keystroke {
+                                    key: "/model".to_owned(),
+                                    ..Default::default()
+                                }),
+                                MessageItem::text("switch model"),
+                            ],
+                            |ctx| {
+                                ctx.dispatch_typed_action(TerminalAction::OpenModelSelector);
+                            },
+                            state_handles.switch_model.clone(),
+                        )]),
+                        app,
+                    ),
+                ]);
+            }
 
             // Only show "escape to go back" if there's a parent terminal
             if has_parent_terminal {
@@ -811,7 +820,8 @@ fn render_body(props: ZeroStateBodyProps<'_>, app: &AppContext) -> Vec<Box<dyn E
         }
     };
 
-    if should_show_init_callout {
+    // `/init` indexes the codebase with Warp's agent, which the local-only build has none of.
+    if should_show_init_callout && !FeatureFlag::LocalOnlyNoAccount.is_enabled() {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let main_text_color = theme.main_text_color(theme.background()).into_solid();

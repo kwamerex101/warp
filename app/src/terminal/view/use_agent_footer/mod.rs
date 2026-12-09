@@ -874,14 +874,16 @@ impl TerminalView {
                             if !me.has_active_cli_agent_input_session(ctx) {
                                 return false;
                             }
-                            ctx.clipboard().write(ClipboardContent {
+                            let content = ClipboardContent {
                                 images: Some(vec![ImageData {
                                     data: raw_bytes,
                                     mime_type: image.mime_type,
                                     filename: Some(image.file_name),
                                 }]),
                                 ..Default::default()
-                            });
+                            };
+                            me.capture_agent_image_for_preview(&content, ctx);
+                            ctx.clipboard().write(content);
                             me.write_user_bytes_to_pty(cli_agent_paste_keystroke_bytes(), ctx);
                             true
                         })
@@ -990,14 +992,16 @@ impl TerminalView {
                             if !still_long_running {
                                 return false;
                             }
-                            ctx.clipboard().write(ClipboardContent {
+                            let content = ClipboardContent {
                                 images: Some(vec![ImageData {
                                     data: bytes,
                                     mime_type,
                                     filename,
                                 }]),
                                 ..Default::default()
-                            });
+                            };
+                            me.capture_agent_image_for_preview(&content, ctx);
+                            ctx.clipboard().write(content);
                             me.write_user_bytes_to_pty(cli_agent_paste_keystroke_bytes(), ctx);
                             true
                         })

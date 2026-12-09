@@ -728,6 +728,9 @@ pub enum FeatureFlag {
     /// flows while the default behavior temporarily keeps them disabled.
     LocalClaudeCodexChildHarnesses,
 
+    /// Personal local-only builds: hide sign-in prompts in onboarding and never route to the login slide.
+    LocalOnlyNoAccount,
+
     /// Gates the client-side multi-level orchestration surfaces: child
     /// conversations auto-executing their own `run_agents` calls and the
     /// confirmation-card disclosure that launched agents may start

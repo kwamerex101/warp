@@ -1,4 +1,5 @@
 mod action;
+mod agent_image_previews;
 mod agent_view;
 pub mod ambient_agent;
 mod block_banner;
@@ -2626,6 +2627,7 @@ pub struct TerminalView {
     /// Highlighted link (could be url or file path) on the screen.
     highlighted_link: HighlightedLinkOption,
     open_grid_link_tool_tip: Option<GridHighlightedLink>,
+    agent_image_previews: agent_image_previews::AgentImagePreviews,
 
     open_rich_content_link_tool_tip: Option<RichContentLinkTooltipInfo>,
 
@@ -4411,6 +4413,7 @@ impl TerminalView {
             mouse_down_block_index: None,
             mouse_states: Default::default(),
             open_grid_link_tool_tip: None,
+            agent_image_previews: Default::default(),
             open_rich_content_link_tool_tip: None,
             server_api: resources.server_api.clone(),
             auth_state: AuthStateProvider::as_ref(ctx).get().clone(),
@@ -14261,8 +14264,9 @@ impl TerminalView {
     /// registering a listener so rich input is shown immediately.
     fn maybe_auto_open_cli_agent_rich_input(&mut self, ctx: &mut ViewContext<Self>) {
         let ai_settings = AISettings::as_ref(ctx);
+        // Rich input for third-party CLI agents runs locally, so like the CLI
+        // agent footer it does not depend on Warp AI or being signed in.
         if !*ai_settings.auto_open_rich_input_on_cli_agent_start
-            || !ai_settings.is_any_ai_enabled(ctx)
             || !*ai_settings.should_render_cli_agent_footer
             || !is_rich_input_chip_in_cli_toolbar(ctx)
         {
@@ -14291,6 +14295,7 @@ impl TerminalView {
             CLIAgentSessionsModelEvent::Started {
                 terminal_view_id, ..
             } if *terminal_view_id == self.view_id => {
+                self.agent_image_previews.clear_agent_images();
                 let mut model = self.model.lock();
                 let active_block = model.block_list_mut().active_block_mut();
                 active_block.enable_full_grid_clear_behavior();
@@ -14301,6 +14306,7 @@ impl TerminalView {
             CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id, ..
             } if *terminal_view_id == self.view_id => {
+                self.agent_image_previews.clear_agent_images();
                 let mut model = self.model.lock();
                 let active_block = model.block_list_mut().active_block_mut();
                 if FeatureFlag::TrimTrailingBlankLines.is_enabled() {
@@ -14360,8 +14366,8 @@ impl TerminalView {
         // Auto-show/hide rich input based on the setting.
         // Only applies when the session has a plugin listener (rich status info).
         let ai_settings = AISettings::as_ref(ctx);
+        // Not gated on Warp AI or sign-in, matching the CLI agent footer.
         if *ai_settings.auto_toggle_rich_input
-            && ai_settings.is_any_ai_enabled(ctx)
             && *ai_settings.should_render_cli_agent_footer
             && is_rich_input_chip_in_cli_toolbar(ctx)
         {
@@ -17387,6 +17393,7 @@ impl TerminalView {
             let clipboard_content = ctx.clipboard().read();
 
             if is_cli_agent_paste && clipboard_content.has_image_data() {
+                self.capture_agent_image_for_preview(&clipboard_content, ctx);
                 if !cfg!(windows) {
                     self.write_user_bytes_to_pty(vec![escape_sequences::C0::SYN], ctx);
                     return;
@@ -17628,6 +17635,15 @@ impl TerminalView {
                                     ContextMenuAction::CopyUrl {
                                         url_content: uri.clone(),
                                     },
+                                ))
+                                .into_item(),
+                        ]
+                    }
+                    GridHighlightedLink::AgentImage { .. } => {
+                        vec![
+                            MenuItemFields::new("Open image")
+                                .with_on_select_action(TerminalAction::OpenGridLink(
+                                    highlighted_link.clone(),
                                 ))
                                 .into_item(),
                         ]
@@ -19462,6 +19478,9 @@ impl TerminalView {
             }
             GridHighlightedLink::Hyperlink { link, uri } if link.contains(position) => {
                 self.open_hyperlink_uri(uri, ctx);
+            }
+            GridHighlightedLink::AgentImage { link, number } if link.contains(position) => {
+                self.open_agent_image_in_lightbox(*number, ctx);
             }
             _ => (),
         }
@@ -24654,7 +24673,10 @@ impl TerminalView {
             size_info: *self.size_info(),
             scroll_position: self.scroll_position(),
             highlighted_url: self.highlighted_link.clone_inner(),
-            link_tool_tip: self.open_grid_link_tool_tip.clone(),
+            link_tool_tip: self
+                .open_grid_link_tool_tip
+                .clone()
+                .or_else(|| self.hovered_link_with_preview(app)),
             is_terminal_focused: self
                 .view_handle
                 .upgrade(app)
@@ -29129,6 +29151,8 @@ impl View for TerminalView {
 
         if self.is_any_tooltip_open() {
             self.render_grid_tooltip(&mut stack, &model, appearance, app);
+        } else {
+            self.render_hover_preview(&mut stack, appearance, app);
         }
 
         // Show progress steps while waiting for an ambient agent to start. CloudModeSetupV2 uses

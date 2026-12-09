@@ -1,0 +1,13 @@
+{"type":"thread.started","thread_id":"00000000-0000-7000-8000-000000000001"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Planning** the change"}}
+{"type":"item.started","item":{"id":"item_1","type":"todo_list","items":[{"text":"Read the config","completed":false},{"text":"Update it","completed":false}]}}
+{"type":"item.updated","item":{"id":"item_1","type":"todo_list","items":[{"text":"Read the config","completed":true},{"text":"Update it","completed":false}]}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'false'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'false'","aggregated_output":"boom\n","exit_code":1,"status":"failed"}}
+{"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"docs","tool":"search","arguments":{"q":"acp"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"docs","tool":"search","arguments":{"q":"acp"},"result":{"content":[{"type":"text","text":"found 2 pages"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"web_search","query":"agent client protocol"}}
+{"type":"item.completed","item":{"id":"item_5","type":"file_change","changes":[{"path":"/tmp/fixture/src/lib.rs","kind":"update"},{"path":"/tmp/fixture/old.rs","kind":"delete"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_6","type":"agent_message","text":"All done."}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}

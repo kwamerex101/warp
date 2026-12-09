@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a255c2-2fc1-7550-94db-c8f262060829"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll list the contents of the current directory."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'ls -1a'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'ls -1a'","aggregated_output":".\n..\na.txt\nb.md\npodcli-clips\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"- `a.txt`\n- `b.md`\n- `podcli-clips`\n\nDONE"}}
+{"type":"turn.completed","usage":{"input_tokens":69137,"cached_input_tokens":49408,"cache_write_input_tokens":0,"output_tokens":95,"reasoning_output_tokens":0}}

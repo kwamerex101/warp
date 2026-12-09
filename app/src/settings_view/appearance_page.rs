@@ -50,6 +50,17 @@ use super::settings_page::{
     ToggleState, build_reset_button, render_body_item, render_body_item_label,
     render_dropdown_item,
 };
+use super::visual_options::{
+    CURSOR_TYPE_OPTIONS, CardOption, CardPicker, FontSample, INPUT_MODE_OPTIONS,
+    INPUT_TYPE_OPTIONS, TAB_BAR_VISIBILITY_OPTIONS, TAB_CLOSE_BUTTON_OPTIONS, ToolsPanelEntry,
+    blocks_sample, blur_softening, cursor_illustration, cursor_type_card_label, dim_panes_sample,
+    font_sample, horizontal_tabs_illustration, input_mode_card_label, input_position_illustration,
+    input_type_card_label, opacity_sample, render_card_picker_row, render_live_sample,
+    selected_index, shell_prompt_illustration, tab_bar_visibility_card_label,
+    tab_bar_visibility_illustration, tab_close_button_card_label, tab_close_button_illustration,
+    tools_panel_sample, vertical_tabs_illustration, visual_settings_enabled,
+    warp_input_illustration,
+};
 use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
 use crate::context_chips::ChipAvailability;
 use crate::context_chips::prompt::{Prompt, PromptEvent};
@@ -1430,6 +1441,14 @@ impl AppearanceSettingsPageView {
             tools_panel_widgets.push(Box::new(ToolsPanelGlobalSearchWidget::default()));
         }
         tools_panel_widgets.push(Box::new(ToolsPanelWarpDriveWidget::default()));
+        if visual_settings_enabled() {
+            tools_panel_widgets.push(Box::new(ToolsPanelSampleWidget {
+                show_project_explorer: cfg!(feature = "local_fs"),
+                show_conversation_history: FeatureFlag::AgentViewConversationListView.is_enabled(),
+                show_global_search: cfg!(feature = "local_fs")
+                    && FeatureFlag::GlobalSearch.is_enabled(),
+            }));
+        }
         if !tools_panel_widgets.is_empty() {
             categories.push(Category::new("Tools panel", tools_panel_widgets));
         }
@@ -1460,14 +1479,20 @@ impl AppearanceSettingsPageView {
         if FeatureFlag::MinimalistUI.is_enabled() {
             block_settings_widgets.push(Box::new(ShowBlockDividersWidget::default()));
         }
+        if visual_settings_enabled() {
+            block_settings_widgets.push(Box::new(BlocksSampleWidget));
+        }
         categories.push(Category::new("Blocks", block_settings_widgets));
 
         let font_settings = FontSettings::as_ref(ctx);
         let mut text_settings_widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
             Box::new(TerminalFontWidget::default()),
             Box::new(AIFontWidget::default()),
-            Box::new(NotebookFontSizeWidget::default()),
         ];
+        if visual_settings_enabled() {
+            text_settings_widgets.push(Box::new(TextSampleWidget));
+        }
+        text_settings_widgets.push(Box::new(NotebookFontSizeWidget::default()));
         if font_settings
             .use_thin_strokes
             .is_supported_on_current_platform()
@@ -3356,6 +3381,28 @@ impl SettingsWidget for WindowOpacityWidget {
                 .finish(),
             None,
         ));
+        if visual_settings_enabled() {
+            let softening = if window_settings
+                .background_blur_radius
+                .is_supported_on_current_platform()
+            {
+                blur_softening(
+                    *window_settings.background_blur_radius,
+                    BackgroundBlurRadius::MAX,
+                )
+            } else {
+                0.
+            };
+            col.add_child(render_live_sample(
+                opacity_sample(
+                    appearance.theme(),
+                    appearance.ui_font_family(),
+                    opacity_value,
+                    softening,
+                ),
+                appearance,
+            ));
+        }
         if let Some(window) = app.windows().platform_window(view.window_id) {
             // Skip showing the warning for OpenGL since WGPU often incorrectly reports it as not
             // supporting alpha.
@@ -3698,6 +3745,10 @@ impl SettingsWidget for ToolsPanelWarpDriveWidget {
         "tools panel tabs warp drive left panel visibility"
     }
 
+    fn should_render(&self, _app: &AppContext) -> bool {
+        !FeatureFlag::LocalOnlyNoAccount.is_enabled()
+    }
+
     fn render(
         &self,
         _view: &Self::View,
@@ -3724,14 +3775,70 @@ impl SettingsWidget for ToolsPanelWarpDriveWidget {
     }
 }
 
+/// A diagram of the tools panel tabs that highlights the enabled ones. Each flag records whether
+/// that tab is available in this build.
+struct ToolsPanelSampleWidget {
+    show_project_explorer: bool,
+    show_conversation_history: bool,
+    show_global_search: bool,
+}
+
+impl SettingsWidget for ToolsPanelSampleWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "tools panel tabs project explorer file tree agent conversations global search preview"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let code_settings = CodeSettings::as_ref(app);
+        let mut entries = vec![];
+        if self.show_project_explorer {
+            entries.push(ToolsPanelEntry {
+                icon: Icon::Folder,
+                label: "Project explorer",
+                enabled: *code_settings.show_project_explorer,
+            });
+        }
+        if self.show_conversation_history {
+            entries.push(ToolsPanelEntry {
+                icon: Icon::Conversation,
+                label: "Agent conversations",
+                enabled: *AISettings::as_ref(app).show_conversation_history,
+            });
+        }
+        if self.show_global_search {
+            entries.push(ToolsPanelEntry {
+                icon: Icon::Search,
+                label: "Global search",
+                enabled: *code_settings.show_global_search,
+            });
+        }
+        if entries.is_empty() {
+            return Empty::new().finish();
+        }
+        render_live_sample(
+            tools_panel_sample(appearance.theme(), appearance.ui_font_family(), &entries),
+            appearance,
+        )
+    }
+}
+
 struct InputTypeWidget {
     radio_buttons_states: Vec<MouseStateHandle>,
+    cards: CardPicker<2>,
 }
 
 impl Default for InputTypeWidget {
     fn default() -> Self {
         Self {
             radio_buttons_states: vec![MouseStateHandle::default(), MouseStateHandle::default()],
+            cards: CardPicker::default(),
         }
     }
 }
@@ -3750,6 +3857,44 @@ impl SettingsWidget for InputTypeWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let input_type = InputSettings::as_ref(app).input_type(app);
+        if visual_settings_enabled() {
+            let theme = appearance.theme();
+            let monospace_font_family = appearance.monospace_font_family();
+            let options = INPUT_TYPE_OPTIONS
+                .into_iter()
+                .map(|option| {
+                    let illustration = match option {
+                        InputBoxType::Universal => warp_input_illustration(theme),
+                        InputBoxType::Classic => {
+                            shell_prompt_illustration(theme, monospace_font_family)
+                        }
+                    };
+                    CardOption::new(
+                        input_type_card_label(option),
+                        illustration,
+                        AppearancePageAction::SetInputType(option),
+                    )
+                })
+                .collect();
+            return render_card_picker_row(
+                render_body_item_label::<AppearancePageAction>(
+                    "Input type".into(),
+                    None,
+                    None,
+                    LocalOnlyIconState::Hidden,
+                    ToggleState::Enabled,
+                    appearance,
+                ),
+                None,
+                self.cards.render(
+                    options,
+                    selected_index(&INPUT_TYPE_OPTIONS, &input_type),
+                    true,
+                    appearance,
+                ),
+                appearance,
+            );
+        }
         let radio_buttons = appearance
             .ui_builder()
             .radio_buttons(
@@ -3788,7 +3933,9 @@ impl SettingsWidget for InputTypeWidget {
 }
 
 #[derive(Default)]
-struct InputModeWidget {}
+struct InputModeWidget {
+    cards: CardPicker<3>,
+}
 
 impl SettingsWidget for InputModeWidget {
     type View = AppearanceSettingsPageView;
@@ -3803,17 +3950,52 @@ impl SettingsWidget for InputModeWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
+        let local_only_icon_state = LocalOnlyIconState::for_setting(
+            InputModeState::storage_key(),
+            InputModeState::sync_to_cloud(),
+            &mut view.local_only_icon_tooltip_states.borrow_mut(),
+            app,
+        );
+        if visual_settings_enabled() {
+            let current_mode = *InputModeSettings::as_ref(app).input_mode.value();
+            let options = INPUT_MODE_OPTIONS
+                .into_iter()
+                .map(|mode| {
+                    CardOption::new(
+                        input_mode_card_label(mode),
+                        input_position_illustration(appearance.theme(), mode),
+                        AppearancePageAction::SetInputMode {
+                            new_mode: mode,
+                            from_binding: false,
+                        },
+                    )
+                })
+                .collect();
+            return render_card_picker_row(
+                render_body_item_label::<AppearancePageAction>(
+                    "Input position".into(),
+                    None,
+                    None,
+                    local_only_icon_state,
+                    ToggleState::Enabled,
+                    appearance,
+                ),
+                None,
+                self.cards.render(
+                    options,
+                    selected_index(&INPUT_MODE_OPTIONS, &current_mode),
+                    true,
+                    appearance,
+                ),
+                appearance,
+            );
+        }
         render_dropdown_item(
             appearance,
             "Input position",
             None,
             None,
-            LocalOnlyIconState::for_setting(
-                InputModeState::storage_key(),
-                InputModeState::sync_to_cloud(),
-                &mut view.local_only_icon_tooltip_states.borrow_mut(),
-                app,
-            ),
+            local_only_icon_state,
             None,
             &view.input_mode_dropdown,
         )
@@ -3926,7 +4108,8 @@ impl SettingsWidget for DimInactivePanesWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        render_body_item::<AppearancePageAction>(
+        let dim_inactive_panes = *PaneSettings::as_ref(app).should_dim_inactive_panes;
+        let toggle = render_body_item::<AppearancePageAction>(
             "Dim inactive panes".into(),
             None,
             LocalOnlyIconState::for_setting(
@@ -3940,14 +4123,24 @@ impl SettingsWidget for DimInactivePanesWidget {
             appearance
                 .ui_builder()
                 .switch(self.switch_state.clone())
-                .check(*PaneSettings::as_ref(app).should_dim_inactive_panes)
+                .check(dim_inactive_panes)
                 .build()
                 .on_click(move |ctx, _, _| {
                     ctx.dispatch_typed_action(AppearancePageAction::ToggleDimInactivePanes);
                 })
                 .finish(),
             None,
-        )
+        );
+        if !visual_settings_enabled() {
+            return toggle;
+        }
+        Flex::column()
+            .with_child(toggle)
+            .with_child(render_live_sample(
+                dim_panes_sample(appearance.theme(), dim_inactive_panes),
+                appearance,
+            ))
+            .finish()
     }
 }
 
@@ -4132,6 +4325,77 @@ impl SettingsWidget for ShowBlockDividersWidget {
                 })
                 .finish(),
             None,
+        )
+    }
+}
+
+/// Previews block spacing and dividers.
+struct BlocksSampleWidget;
+
+impl SettingsWidget for BlocksSampleWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "compact mode spacing padding show block dividers preview"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let is_compact_mode = matches!(
+            TerminalSettings::as_ref(app).spacing_mode.value(),
+            SpacingMode::Compact
+        );
+        let show_block_dividers = *BlockListSettings::as_ref(app).show_block_dividers.value();
+        render_live_sample(
+            blocks_sample(
+                appearance.theme(),
+                appearance.monospace_font_family(),
+                is_compact_mode,
+                show_block_dividers,
+            ),
+            appearance,
+        )
+    }
+}
+
+/// Previews the terminal and agent fonts with the current family, weight, size, line height and
+/// ligature settings.
+struct TextSampleWidget;
+
+impl SettingsWidget for TextSampleWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "text terminal agent ai font family font size font weight line height ligatures preview"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let ligature_rendering = &LigatureSettings::as_ref(app).ligature_rendering_enabled;
+        let ligatures = FeatureFlag::Ligatures.is_enabled()
+            && ligature_rendering.is_supported_on_current_platform()
+            && *ligature_rendering.value();
+        render_live_sample(
+            font_sample(
+                appearance.theme(),
+                FontSample {
+                    family: appearance.monospace_font_family(),
+                    size: appearance.monospace_font_size(),
+                    weight: appearance.monospace_font_weight(),
+                    line_height_ratio: appearance.line_height_ratio(),
+                    ligatures,
+                    agent_family: appearance.ai_font_family(),
+                },
+            ),
+            appearance,
         )
     }
 }
@@ -4678,6 +4942,7 @@ impl SettingsWidget for LigaturesWidget {
 struct CursorTypeWidget {
     radio_state: RadioButtonStateHandle,
     radio_buttons_states: Vec<MouseStateHandle>,
+    cards: CardPicker<3>,
 }
 
 impl Default for CursorTypeWidget {
@@ -4687,6 +4952,7 @@ impl Default for CursorTypeWidget {
             radio_buttons_states: all::<CursorDisplayType>()
                 .map(|_| Default::default())
                 .collect(),
+            cards: CardPicker::default(),
         }
     }
 }
@@ -4709,16 +4975,49 @@ impl SettingsWidget for CursorTypeWidget {
         let is_vim_mode_enabled = *settings.vim_mode.value();
 
         let cursor_display_types: Vec<CursorDisplayType> = all::<CursorDisplayType>().collect();
+        let local_only_icon_state = LocalOnlyIconState::for_setting(
+            CursorBlinkEnabled::storage_key(),
+            CursorBlinkEnabled::sync_to_cloud(),
+            &mut view.local_only_icon_tooltip_states.borrow_mut(),
+            app,
+        );
+
+        if visual_settings_enabled() {
+            let monospace_font_family = appearance.monospace_font_family();
+            let options = CURSOR_TYPE_OPTIONS
+                .into_iter()
+                .map(|cursor_type| {
+                    CardOption::new(
+                        cursor_type_card_label(cursor_type),
+                        cursor_illustration(appearance.theme(), monospace_font_family, cursor_type),
+                        AppearancePageAction::SetCursorType(cursor_type),
+                    )
+                })
+                .collect();
+            return render_card_picker_row(
+                render_body_item_label::<AppearancePageAction>(
+                    "Cursor type".into(),
+                    None,
+                    None,
+                    local_only_icon_state,
+                    ToggleState::Enabled,
+                    appearance,
+                ),
+                is_vim_mode_enabled.then_some("Cursor type is disabled in Vim mode"),
+                self.cards.render(
+                    options,
+                    selected_index(&CURSOR_TYPE_OPTIONS, cursor_display_type.value()),
+                    !is_vim_mode_enabled,
+                    appearance,
+                ),
+                appearance,
+            );
+        }
 
         render_body_item::<AppearancePageAction>(
             "Cursor type".into(),
             None,
-            LocalOnlyIconState::for_setting(
-                CursorBlinkEnabled::storage_key(),
-                CursorBlinkEnabled::sync_to_cloud(),
-                &mut view.local_only_icon_tooltip_states.borrow_mut(),
-                app,
-            ),
+            local_only_icon_state,
             ToggleState::Enabled,
             appearance,
             match is_vim_mode_enabled {
@@ -4805,7 +5104,9 @@ impl SettingsWidget for BlinkingCursorWidget {
 }
 
 #[derive(Default)]
-struct TabCloseButtonPositionWidget {}
+struct TabCloseButtonPositionWidget {
+    cards: CardPicker<2>,
+}
 
 impl SettingsWidget for TabCloseButtonPositionWidget {
     type View = AppearanceSettingsPageView;
@@ -4820,17 +5121,52 @@ impl SettingsWidget for TabCloseButtonPositionWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
+        let local_only_icon_state = LocalOnlyIconState::for_setting(
+            TabCloseButtonPosition::storage_key(),
+            TabCloseButtonPosition::sync_to_cloud(),
+            &mut view.local_only_icon_tooltip_states.borrow_mut(),
+            app,
+        );
+        if visual_settings_enabled() {
+            let current_position = TabSettings::as_ref(app).close_button_position;
+            let ui_font_family = appearance.ui_font_family();
+            let options = TAB_CLOSE_BUTTON_OPTIONS
+                .into_iter()
+                .map(|position| {
+                    CardOption::new(
+                        tab_close_button_card_label(position),
+                        tab_close_button_illustration(appearance.theme(), ui_font_family, position),
+                        AppearancePageAction::SetTabCloseButtonPosition(position),
+                    )
+                })
+                .collect();
+            return render_card_picker_row(
+                render_body_item_label::<AppearancePageAction>(
+                    "Tab close button position".into(),
+                    None,
+                    None,
+                    local_only_icon_state,
+                    ToggleState::Enabled,
+                    appearance,
+                ),
+                None,
+                self.cards.render(
+                    options,
+                    TAB_CLOSE_BUTTON_OPTIONS
+                        .iter()
+                        .position(|position| current_position == *position),
+                    true,
+                    appearance,
+                ),
+                appearance,
+            );
+        }
         render_dropdown_item(
             appearance,
             "Tab close button position",
             None,
             None,
-            LocalOnlyIconState::for_setting(
-                TabCloseButtonPosition::storage_key(),
-                TabCloseButtonPosition::sync_to_cloud(),
-                &mut view.local_only_icon_tooltip_states.borrow_mut(),
-                app,
-            ),
+            local_only_icon_state,
             None,
             &view.tab_close_button_position_dropdown,
         )
@@ -4930,6 +5266,7 @@ impl SettingsWidget for PreserveActiveTabColorWidget {
 #[derive(Default)]
 struct VerticalTabsWidget {
     switch_state: SwitchStateHandle,
+    cards: CardPicker<2>,
 }
 
 impl SettingsWidget for VerticalTabsWidget {
@@ -4946,16 +5283,52 @@ impl SettingsWidget for VerticalTabsWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let tab_settings = TabSettings::as_ref(app);
+        let local_only_icon_state = LocalOnlyIconState::for_setting(
+            UseVerticalTabs::storage_key(),
+            UseVerticalTabs::sync_to_cloud(),
+            &mut view.local_only_icon_tooltip_states.borrow_mut(),
+            app,
+        );
+
+        if visual_settings_enabled() {
+            let theme = appearance.theme();
+            // Both cards dispatch the toggle; the picker never dispatches for the selected card.
+            let options = vec![
+                CardOption::new(
+                    "Horizontal tabs",
+                    horizontal_tabs_illustration(theme),
+                    AppearancePageAction::ToggleVerticalTabs,
+                ),
+                CardOption::new(
+                    "Vertical tabs",
+                    vertical_tabs_illustration(theme),
+                    AppearancePageAction::ToggleVerticalTabs,
+                ),
+            ];
+            return render_card_picker_row(
+                render_body_item_label::<AppearancePageAction>(
+                    "Tab layout".into(),
+                    None,
+                    None,
+                    local_only_icon_state,
+                    ToggleState::Enabled,
+                    appearance,
+                ),
+                None,
+                self.cards.render(
+                    options,
+                    Some(usize::from(*tab_settings.use_vertical_tabs)),
+                    true,
+                    appearance,
+                ),
+                appearance,
+            );
+        }
 
         render_body_item::<AppearancePageAction>(
             "Use vertical tab layout".into(),
             None,
-            LocalOnlyIconState::for_setting(
-                UseVerticalTabs::storage_key(),
-                UseVerticalTabs::sync_to_cloud(),
-                &mut view.local_only_icon_tooltip_states.borrow_mut(),
-                app,
-            ),
+            local_only_icon_state,
             ToggleState::Enabled,
             appearance,
             appearance
@@ -5381,7 +5754,9 @@ impl SettingsWidget for DirectoryTabColorsWidget {
 }
 
 #[derive(Default)]
-struct ZenModeWidget {}
+struct ZenModeWidget {
+    cards: CardPicker<3>,
+}
 
 impl SettingsWidget for ZenModeWidget {
     type View = AppearanceSettingsPageView;
@@ -5396,17 +5771,51 @@ impl SettingsWidget for ZenModeWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
+        let local_only_icon_state = LocalOnlyIconState::for_setting(
+            WorkspaceDecorationVisibility::storage_key(),
+            WorkspaceDecorationVisibility::sync_to_cloud(),
+            &mut view.local_only_icon_tooltip_states.borrow_mut(),
+            app,
+        );
+        if visual_settings_enabled() {
+            let current_visibility = TabSettings::as_ref(app).workspace_decoration_visibility;
+            let options = TAB_BAR_VISIBILITY_OPTIONS
+                .into_iter()
+                .map(|visibility| {
+                    CardOption::new(
+                        tab_bar_visibility_card_label(visibility),
+                        tab_bar_visibility_illustration(appearance.theme(), visibility),
+                        AppearancePageAction::SetWorkspaceDecorationVisibility(visibility),
+                    )
+                })
+                .collect();
+            return render_card_picker_row(
+                render_body_item_label::<AppearancePageAction>(
+                    "Show the tab bar".into(),
+                    None,
+                    None,
+                    local_only_icon_state,
+                    ToggleState::Enabled,
+                    appearance,
+                ),
+                None,
+                self.cards.render(
+                    options,
+                    TAB_BAR_VISIBILITY_OPTIONS
+                        .iter()
+                        .position(|visibility| current_visibility == *visibility),
+                    true,
+                    appearance,
+                ),
+                appearance,
+            );
+        }
         render_dropdown_item(
             appearance,
             "Show the tab bar",
             None,
             None,
-            LocalOnlyIconState::for_setting(
-                WorkspaceDecorationVisibility::storage_key(),
-                WorkspaceDecorationVisibility::sync_to_cloud(),
-                &mut view.local_only_icon_tooltip_states.borrow_mut(),
-                app,
-            ),
+            local_only_icon_state,
             None,
             &view.workspace_decorations_dropdown,
         )
