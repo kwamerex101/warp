@@ -273,6 +273,7 @@ fn builds_exec_and_resume_arguments() {
         codex_program: PathBuf::from("codex"),
         sandbox: CodexSandbox::default(),
         model: Some("gpt-5".to_owned()),
+        reasoning_effort: None,
     };
     let to_strings = |args: Vec<OsString>| -> Vec<String> {
         args.into_iter()
@@ -302,6 +303,7 @@ fn builds_exec_and_resume_arguments() {
     let read_only = CodexExecConfig {
         sandbox: CodexSandbox::ReadOnly,
         model: None,
+        reasoning_effort: None,
         ..config
     };
     let resumed = to_strings(codex_args(
@@ -380,6 +382,7 @@ fn agent_future_is_send() {
             codex_program: PathBuf::from("codex"),
             sandbox: CodexSandbox::default(),
             model: None,
+            reasoning_effort: None,
         },
     ));
 }
@@ -451,6 +454,7 @@ esac
                 codex_program: self.dir.path().join("codex"),
                 sandbox: CodexSandbox::WorkspaceWrite,
                 model: None,
+                reasoning_effort: None,
             }
         }
 
@@ -770,4 +774,24 @@ esac
         }
         panic!("process {pid} is still running");
     }
+}
+
+#[test]
+fn passes_the_reasoning_effort_as_a_config_override() {
+    let config = CodexExecConfig {
+        codex_program: PathBuf::from("codex"),
+        sandbox: CodexSandbox::default(),
+        model: Some("gpt-6-luna".to_owned()),
+        reasoning_effort: Some("high".to_owned()),
+    };
+    let args: Vec<String> = codex_args(&config, Path::new("/work"), None, "hi")
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let model = args.iter().position(|arg| arg == "-m").unwrap();
+    assert_eq!(args[model + 1], "gpt-6-luna");
+    assert_eq!(
+        args[model + 2..model + 4],
+        ["-c", "model_reasoning_effort=\"high\""]
+    );
 }

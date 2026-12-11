@@ -30,6 +30,7 @@ use warpui::platform::keyboard::KeyCode;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity, UpdateModel, WeakViewHandle};
 
 use crate::ai::execution_profiles::ExecutionProfilesConfig;
+use crate::ai::local_helper::{self, LocalAIHelper, LocalHelperFeature};
 use crate::ai::request_usage_model::RequestLimitInfo;
 use crate::settings::PrivacySettings;
 use crate::terminal::{CLIAgent, TerminalView};
@@ -1286,6 +1287,63 @@ define_settings_group!(AISettings, settings: [
     },
     // Which local CLI runs agent conversations (`LocalOnlyNoAccount` builds only).
     local_agent_backend: LocalAgentBackend,
+    // The model and effort local Claude Code conversations start with (`LocalOnlyNoAccount` builds
+    // only). Empty means the agent's own default.
+    local_claude_model: LocalClaudeModel {
+        type: String,
+        default: String::new(),
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.third_party.local_claude_model",
+        description: "The model local Claude Code conversations start with. Empty uses Claude Code's default.",
+    },
+    local_claude_effort: LocalClaudeEffort {
+        type: String,
+        default: String::new(),
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.third_party.local_claude_effort",
+        description: "The reasoning effort local Claude Code conversations start with. Empty uses Claude Code's default.",
+    },
+    // The model and effort local Codex conversations start with (`LocalOnlyNoAccount` builds
+    // only). Empty means the agent's own default.
+    local_codex_model: LocalCodexModel {
+        type: String,
+        default: String::new(),
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.third_party.local_codex_model",
+        description: "The model local Codex conversations start with. Empty uses Codex's default.",
+    },
+    local_codex_effort: LocalCodexEffort {
+        type: String,
+        default: String::new(),
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.third_party.local_codex_effort",
+        description: "The reasoning effort local Codex conversations start with. Empty uses Codex's default.",
+    },
+    // Whether small AI features run on the local CLI's smallest model (`LocalOnlyNoAccount`
+    // builds only). Use the `is_local_ai_helper_available()` getter.
+    quick_ai_helper_enabled: QuickAIHelperEnabled {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        // Local CLI availability is per machine.
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.third_party.quick_ai_helper_enabled",
+        description: "Whether next-command hints, command search and commit messages run on the local Claude Code or Codex CLI's smallest model when there is no Warp AI server.",
+    },
     // This field should not be referenced directly to lookup active AI enablement -- use the
     // `is_active_ai_enabled()` getter.
     is_active_ai_enabled_internal: IsActiveAIEnabled {
@@ -2412,6 +2470,21 @@ impl AISettings {
         *self.local_agent_backend.value()
     }
 
+    /// The saved model and effort for `backend`'s local conversations, empty for the agent's
+    /// own default.
+    pub fn local_agent_model_and_effort(&self, backend: LocalAgentBackend) -> (&str, &str) {
+        match backend {
+            LocalAgentBackend::Claude => (
+                self.local_claude_model.value().as_str(),
+                self.local_claude_effort.value().as_str(),
+            ),
+            LocalAgentBackend::Codex => (
+                self.local_codex_model.value().as_str(),
+                self.local_codex_effort.value().as_str(),
+            ),
+        }
+    }
+
     /// Whether the Warp AI server is unreachable by design (the personal
     /// local-only build). Features that call it are forced off.
     fn is_warp_ai_server_unavailable() -> bool {
@@ -2419,9 +2492,48 @@ impl AISettings {
     }
 
     /// Whether AI command search (a natural-language query turned into shell commands) is
-    /// available. It calls the Warp AI server.
+    /// available. It calls the Warp AI server, or the local AI helper without one.
     pub fn is_ai_command_search_enabled(&self, app: &warpui::AppContext) -> bool {
-        !Self::is_warp_ai_server_unavailable() && self.is_any_ai_enabled(app)
+        self.is_any_ai_enabled(app)
+            && (!Self::is_warp_ai_server_unavailable()
+                || self.is_local_ai_helper_available(LocalHelperFeature::CommandSearch, app))
+    }
+
+    /// Whether agent-prompt ghost text comes from past prompts (and the local AI helper, when it
+    /// is available) instead of the Warp AI server.
+    pub fn is_local_prompt_autosuggestions_available(&self, app: &warpui::AppContext) -> bool {
+        local_helper::is_prompt_autosuggestions_available(
+            Self::is_warp_ai_server_unavailable(),
+            self.is_any_ai_enabled(app),
+            *self.natural_language_autosuggestions_enabled_internal,
+        )
+    }
+
+    /// Whether `feature` may run on the local AI helper: only without the Warp AI server, with
+    /// the helper and the feature's own toggle on, and a local CLI installed.
+    pub fn is_local_ai_helper_available(
+        &self,
+        feature: LocalHelperFeature,
+        app: &warpui::AppContext,
+    ) -> bool {
+        let feature_enabled = match feature {
+            LocalHelperFeature::NextCommand => *self.intelligent_autosuggestions_enabled_internal,
+            LocalHelperFeature::CommandSearch => true,
+            LocalHelperFeature::PromptCompletion => {
+                *self.natural_language_autosuggestions_enabled_internal
+            }
+            LocalHelperFeature::CommitMessage
+            | LocalHelperFeature::PrTitle
+            | LocalHelperFeature::PrDescription => *self.git_operations_autogen_enabled_internal,
+        };
+        let local_only_build = Self::is_warp_ai_server_unavailable();
+        local_helper::is_helper_available(
+            local_only_build,
+            *self.quick_ai_helper_enabled,
+            local_only_build
+                && LocalAIHelper::installed_cli(self.local_agent_backend(), app).is_some(),
+            feature_enabled && self.is_any_ai_enabled(app),
+        )
     }
 
     pub fn is_active_ai_enabled(&self, app: &warpui::AppContext) -> bool {
@@ -2459,6 +2571,11 @@ impl AISettings {
 
     pub fn is_intelligent_autosuggestions_enabled(&self, app: &warpui::AppContext) -> bool {
         self.is_active_ai_enabled(app) && *self.intelligent_autosuggestions_enabled_internal
+    }
+
+    /// Whether history-only next-command suggestions are on. They need no Warp AI server.
+    pub fn is_history_next_command_enabled(&self) -> bool {
+        *self.intelligent_autosuggestions_enabled_internal
     }
 
     pub fn is_voice_input_enabled(&self, app: &warpui::AppContext) -> bool {

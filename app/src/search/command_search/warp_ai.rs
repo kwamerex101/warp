@@ -25,7 +25,12 @@ use warpui_core::r#async::BoxFuture;
 
 use super::workflows::{WorkflowIdentity, WorkflowSearchItem};
 use crate::ai::AIRequestUsageModel;
-use crate::ai_assistant::{AI_ASSISTANT_LOGO_COLOR, GenerateCommandsFromNaturalLanguageError};
+use crate::ai::local_helper::{
+    self, LocalAIHelper, LocalHelperError, LocalHelperFeature, LocalHelperRunner,
+};
+use crate::ai_assistant::{
+    AI_ASSISTANT_LOGO_COLOR, AIGeneratedCommand, GenerateCommandsFromNaturalLanguageError,
+};
 use crate::search::command_search::searcher::CommandSearchItemAction;
 use crate::search::workflows::fuzzy_match::FuzzyMatchWorkflowResult;
 use crate::server::server_api::ai::AIClient;
@@ -188,16 +193,29 @@ impl AsyncDataSource for WarpAIDataSource {
     fn run_query(
         &self,
         query: &Query,
-        _app: &AppContext,
+        app: &AppContext,
     ) -> BoxFuture<'static, Result<Vec<QueryResult<Self::Action>>, DataSourceRunErrorWrapper>> {
         let query_text = query.text.clone();
         let ai_execution_context = self.ai_execution_context.clone();
         let ai_client = self.ai_client.clone();
+        let local_helper = LocalAIHelper::runner_for(LocalHelperFeature::CommandSearch, app);
 
         Box::pin(async move {
-            let res = ai_client
-                .generate_commands_from_natural_language(query_text, ai_execution_context)
-                .await;
+            let res = match local_helper {
+                Some(local_helper) => {
+                    generate_commands_with_local_helper(
+                        &local_helper,
+                        &query_text,
+                        ai_execution_context.as_ref(),
+                    )
+                    .await
+                }
+                None => {
+                    ai_client
+                        .generate_commands_from_natural_language(query_text, ai_execution_context)
+                        .await
+                }
+            };
 
             match res {
                 Ok(ai_commands) => {
@@ -228,9 +246,44 @@ impl AsyncDataSource for WarpAIDataSource {
     }
 
     fn on_query_finished(&self, app: &mut AppContext) {
+        // Local AI helper queries use no Warp AI credits.
+        if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+            return;
+        }
         AIRequestUsageModel::handle(app).update(app, |request_usage_model, ctx| {
             request_usage_model.refresh_request_usage_async(ctx);
         });
+    }
+}
+
+/// Commands for `query` from the local AI helper. A query replaced by a newer one yields no
+/// results rather than an error.
+async fn generate_commands_with_local_helper(
+    local_helper: &LocalHelperRunner,
+    query: &str,
+    ai_execution_context: Option<&WarpAiExecutionContext>,
+) -> Result<Vec<AIGeneratedCommand>, GenerateCommandsFromNaturalLanguageError> {
+    let prompt = local_helper::command_search_prompt(query, ai_execution_context);
+    let output = match local_helper
+        .complete(LocalHelperFeature::CommandSearch, prompt)
+        .await
+    {
+        Ok(output) => output,
+        Err(LocalHelperError::Superseded) => return Ok(vec![]),
+        Err(err) => {
+            log::debug!("Local AI helper command search failed: {err}");
+            return Err(GenerateCommandsFromNaturalLanguageError::Other);
+        }
+    };
+    match local_helper::parse_command_suggestions(&output) {
+        Ok(suggestions) => Ok(suggestions
+            .into_iter()
+            .map(|suggestion| AIGeneratedCommand::new(suggestion.command, suggestion.description))
+            .collect()),
+        Err(err) => {
+            log::debug!("Local AI helper command search answer was unusable: {err:#}");
+            Err(GenerateCommandsFromNaturalLanguageError::BadPrompt)
+        }
     }
 }
 

@@ -15423,6 +15423,7 @@ dependencies = [
  "async-executor",
  "async-fs",
  "async-io",
+ "async-lock",
  "async-process",
  "async-recursion",
  "async-stream",

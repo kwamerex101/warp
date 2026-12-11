@@ -29,6 +29,7 @@ use warpui::{
     ViewContext, ViewHandle,
 };
 
+use crate::ai::local_helper::LocalHelperFeature;
 use crate::code::editor::{add_color, remove_color};
 use crate::code_review::diff_state::{
     CommitChainMode, DiffStateModel, DiffStateModelEvent, GitOpResult,
@@ -113,13 +114,17 @@ fn show_toast(msg: impl Into<String>, ctx: &mut ViewContext<GitDialog>) {
 /// (which itself requires active AI / auth / remote-session org policy to
 /// allow AI), and the current team's Git Operations AI tier policy.
 ///
+/// Without the Warp AI server, the local AI helper stands in when it is available.
+///
 /// When this returns `false`, call sites skip AI entirely: commit.rs opens
 /// with the manual-type placeholder and pr.rs goes straight to
 /// `gh pr create --fill`.
 fn should_send_git_ops_ai_request(app: &AppContext) -> bool {
+    let ai_settings = AISettings::as_ref(app);
     FeatureFlag::GitOperationsInCodeReview.is_enabled()
-        && AISettings::as_ref(app).is_git_operations_autogen_enabled(app)
-        && UserWorkspaces::as_ref(app).is_git_operations_ai_enabled()
+        && ((ai_settings.is_git_operations_autogen_enabled(app)
+            && UserWorkspaces::as_ref(app).is_git_operations_ai_enabled())
+            || ai_settings.is_local_ai_helper_available(LocalHelperFeature::CommitMessage, app))
 }
 
 /// Maps a raw git error string to a user-friendly toast message. Known

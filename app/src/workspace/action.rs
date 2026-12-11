@@ -381,6 +381,11 @@ pub enum WorkspaceAction {
     /// Shows the iMirror phone mirror in the right panel, or closes the panel if it already
     /// shows iMirror.
     ToggleIMirrorPanel,
+    /// Captures the phone screen in the iMirror panel and pastes it into the tab's session.
+    IMirrorScreenshotToChat,
+    /// Shows local Claude Code and Codex usage in the right panel, or closes the panel if it
+    /// already shows it.
+    ToggleAiStatsPanel,
     /// Opens the code review panel (right panel) without toggling. If already open,
     /// switches to the target pane's repo. Used by vertical tabs diff stats chip.
     OpenCodeReviewPanel(PaneViewLocator),
@@ -1092,6 +1097,8 @@ impl WorkspaceAction {
             | ClosePanel
             | ToggleRightPanel
             | ToggleIMirrorPanel
+            | IMirrorScreenshotToChat
+            | ToggleAiStatsPanel
             | OpenCodeReviewPanel(..)
             | ToggleVerticalTabsSettingsPopup
             | SetVerticalTabsDisplayGranularity(_)

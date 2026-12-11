@@ -13,11 +13,39 @@ use super::protocol::{
     METHOD_SESSION_SET_CONFIG_OPTION, NewSessionResponse,
 };
 
+/// What to do with a requested value the adapter does not offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnsupportedValue {
+    Fail,
+    /// Log it and keep the adapter's default.
+    Skip,
+}
+
 /// Applies requested model and thinking settings, updating the session's advertised settings.
 pub(super) async fn configure_model_and_thinking_through_acp(
     connection: &AcpConnection,
     session: &mut NewSessionResponse,
     model_config: Option<&HarnessModelConfig>,
+) -> Result<()> {
+    configure(connection, session, model_config, UnsupportedValue::Fail).await
+}
+
+/// Like [`configure_model_and_thinking_through_acp`], for a model and effort the user saved in
+/// settings: a value the adapter no longer offers is skipped with a warning rather than failing
+/// the session.
+pub(super) async fn configure_saved_model_and_thinking_through_acp(
+    connection: &AcpConnection,
+    session: &mut NewSessionResponse,
+    model_config: Option<&HarnessModelConfig>,
+) -> Result<()> {
+    configure(connection, session, model_config, UnsupportedValue::Skip).await
+}
+
+async fn configure(
+    connection: &AcpConnection,
+    session: &mut NewSessionResponse,
+    model_config: Option<&HarnessModelConfig>,
+    unsupported: UnsupportedValue,
 ) -> Result<()> {
     let Some(config) = model_config else {
         return Ok(());
@@ -39,7 +67,11 @@ pub(super) async fn configure_model_and_thinking_through_acp(
         let Some(value) = value else {
             continue;
         };
-        let setting_id = find_supported_setting_id(&session.config_options, category, value)?;
+        let Some(setting_id) =
+            setting_to_apply(&session.config_options, category, value, unsupported)?
+        else {
+            continue;
+        };
         let response: AcpSetSettingResponse = connection
             .request(
                 METHOD_SESSION_SET_CONFIG_OPTION,
@@ -54,6 +86,27 @@ pub(super) async fn configure_model_and_thinking_through_acp(
         session.config_options = response.config_options;
     }
     Ok(())
+}
+
+/// The setting to set `value` through, or `None` when the adapter doesn't offer the value and
+/// `unsupported` says to skip it.
+fn setting_to_apply<'a>(
+    settings: &'a [AcpAdvertisedSetting],
+    category: &str,
+    value: &str,
+    unsupported: UnsupportedValue,
+) -> Result<Option<&'a str>> {
+    match (
+        find_supported_setting_id(settings, category, value),
+        unsupported,
+    ) {
+        (Ok(setting_id), _) => Ok(Some(setting_id)),
+        (Err(error), UnsupportedValue::Fail) => Err(error),
+        (Err(error), UnsupportedValue::Skip) => {
+            log::warn!("{error}; using the agent's default");
+            Ok(None)
+        }
+    }
 }
 
 /// Finds the adapter's selectable setting ID for a supported category/value pair.

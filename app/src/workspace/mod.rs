@@ -69,11 +69,11 @@ use crate::workspace::view::{
     LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME, LEFT_PANEL_WARP_DRIVE_BINDING_NAME,
     NEW_AGENT_TAB_BINDING_NAME, NEW_AMBIENT_AGENT_TAB_BINDING_NAME, NEW_FILE_BINDING_NAME,
     NEW_TAB_BINDING_NAME, NEW_TERMINAL_TAB_BINDING_NAME, NEW_WINDOW_BINDING_NAME,
-    OPEN_GLOBAL_SEARCH_BINDING_NAME, TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
-    TOGGLE_IMIRROR_PANEL_BINDING_NAME, TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME,
-    TOGGLE_PROJECT_EXPLORER_BINDING_NAME, TOGGLE_RIGHT_PANEL_BINDING_NAME,
-    TOGGLE_TAB_CONFIGS_MENU_BINDING_NAME, TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME,
-    TOGGLE_WARP_DRIVE_BINDING_NAME,
+    OPEN_GLOBAL_SEARCH_BINDING_NAME, TOGGLE_AI_STATS_PANEL_BINDING_NAME,
+    TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME, TOGGLE_IMIRROR_PANEL_BINDING_NAME,
+    TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME, TOGGLE_PROJECT_EXPLORER_BINDING_NAME,
+    TOGGLE_RIGHT_PANEL_BINDING_NAME, TOGGLE_TAB_CONFIGS_MENU_BINDING_NAME,
+    TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME, TOGGLE_WARP_DRIVE_BINDING_NAME,
 };
 
 pub fn init(app: &mut AppContext) {
@@ -786,6 +786,20 @@ pub fn init(app: &mut AppContext) {
             WorkspaceAction::ToggleIMirrorPanel,
         )
         .with_enabled(HeaderToolbarItemKind::is_imirror_supported)
+        .with_context_predicate(id!("Workspace")),
+        EditableBinding::new(
+            "workspace:imirror_screenshot_to_chat",
+            BindingDescription::new("iMirror: screenshot to chat"),
+            WorkspaceAction::IMirrorScreenshotToChat,
+        )
+        .with_enabled(HeaderToolbarItemKind::is_imirror_supported)
+        .with_context_predicate(id!("Workspace")),
+        EditableBinding::new(
+            TOGGLE_AI_STATS_PANEL_BINDING_NAME,
+            BindingDescription::new("Toggle AI stats panel"),
+            WorkspaceAction::ToggleAiStatsPanel,
+        )
+        .with_enabled(HeaderToolbarItemKind::is_ai_stats_supported)
         .with_context_predicate(id!("Workspace")),
         EditableBinding::new(
             TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME,

@@ -10,6 +10,8 @@ use warp_errors::report_error;
 use warp_features::FeatureFlag;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::path::LineAndColumnArg;
+#[cfg(target_os = "macos")]
+use warpui::clipboard::ImageData;
 use warpui::elements::{
     ChildAnchor, ChildView, Clipped, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide,
     Element, Empty, Flex, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement,
@@ -61,7 +63,9 @@ use crate::workspace::WorkspaceAction;
 use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
 use crate::workspace::view::TOGGLE_RIGHT_PANEL_BINDING_NAME;
 #[cfg(target_os = "macos")]
-use crate::workspace::view::imirror::IMirrorPanelView;
+use crate::workspace::view::ai_stats::{AiStatsPanelEvent, AiStatsPanelView};
+#[cfg(target_os = "macos")]
+use crate::workspace::view::imirror::{IMirrorPanelEvent, IMirrorPanelView};
 
 /// Describes which agent destination is available for sending review comments.
 #[derive(Clone, Debug, PartialEq)]
@@ -398,6 +402,7 @@ pub enum RightPanelMode {
     #[default]
     CodeReview,
     IMirror,
+    AiStats,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -430,6 +435,12 @@ pub enum RightPanelEvent {
     OpenLspLogs {
         log_path: PathBuf,
     },
+    /// A phone screenshot to hand to the tab's session, or why capturing it failed.
+    #[cfg(target_os = "macos")]
+    IMirrorScreenshot(Result<ImageData, String>),
+    /// Open a terminal tab in this directory, from the AI stats sessions list.
+    #[cfg(target_os = "macos")]
+    OpenDirectoryInNewTab(PathBuf),
 }
 
 pub struct RightPanelView {
@@ -450,6 +461,9 @@ pub struct RightPanelView {
     /// Created the first time a pane group shows iMirror.
     #[cfg(target_os = "macos")]
     imirror_panel: Option<ViewHandle<IMirrorPanelView>>,
+    /// Created the first time a pane group shows AI stats.
+    #[cfg(target_os = "macos")]
+    ai_stats_panel: Option<ViewHandle<AiStatsPanelView>>,
 }
 
 impl RightPanelView {
@@ -539,6 +553,8 @@ impl RightPanelView {
             panel_position: super::PanelPosition::Right,
             #[cfg(target_os = "macos")]
             imirror_panel: None,
+            #[cfg(target_os = "macos")]
+            ai_stats_panel: None,
         }
     }
 
@@ -549,26 +565,73 @@ impl RightPanelView {
             .unwrap_or_default()
     }
 
-    /// Runs the iMirror frame loop only while the active pane group shows the iMirror panel.
+    /// Runs the iMirror frame loop and AI stats polling only while the active pane group shows
+    /// that panel.
     #[cfg(target_os = "macos")]
-    pub fn sync_imirror_visibility(&mut self, ctx: &mut ViewContext<Self>) {
-        let is_visible = HeaderToolbarItemKind::is_imirror_supported()
-            && self.active_pane_group.as_ref().is_some_and(|pane_group| {
-                let pane_group = pane_group.as_ref(ctx);
-                pane_group.right_panel_open
-                    && pane_group.right_panel_mode == RightPanelMode::IMirror
+    pub fn sync_mode_panel_visibility(&mut self, ctx: &mut ViewContext<Self>) {
+        let visible_mode = self.active_pane_group.as_ref().and_then(|pane_group| {
+            let pane_group = pane_group.as_ref(ctx);
+            pane_group
+                .right_panel_open
+                .then_some(pane_group.right_panel_mode)
+        });
+        self.sync_imirror_visibility(
+            HeaderToolbarItemKind::is_imirror_supported()
+                && visible_mode == Some(RightPanelMode::IMirror),
+            ctx,
+        );
+        self.sync_ai_stats_visibility(
+            HeaderToolbarItemKind::is_ai_stats_supported()
+                && visible_mode == Some(RightPanelMode::AiStats),
+            ctx,
+        );
+        ctx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_ai_stats_visibility(&mut self, is_visible: bool, ctx: &mut ViewContext<Self>) {
+        if is_visible && self.ai_stats_panel.is_none() {
+            let panel = ctx.add_typed_action_view(AiStatsPanelView::new);
+            ctx.subscribe_to_view(&panel, |_, _, event, ctx| match event {
+                AiStatsPanelEvent::OpenDirectory(path) => {
+                    ctx.emit(RightPanelEvent::OpenDirectoryInNewTab(path.clone()));
+                }
             });
+            self.ai_stats_panel = Some(panel);
+        }
+        if let Some(panel) = &self.ai_stats_panel {
+            panel.update(ctx, |panel, ctx| panel.set_visible(is_visible, ctx));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_imirror_visibility(&mut self, is_visible: bool, ctx: &mut ViewContext<Self>) {
         if is_visible && self.imirror_panel.is_none() {
-            self.imirror_panel = Some(ctx.add_typed_action_view(IMirrorPanelView::new));
+            let panel = ctx.add_typed_action_view(IMirrorPanelView::new);
+            ctx.subscribe_to_view(&panel, |_, _, event, ctx| match event {
+                IMirrorPanelEvent::Screenshot(result) => {
+                    ctx.emit(RightPanelEvent::IMirrorScreenshot(result.clone()));
+                }
+            });
+            self.imirror_panel = Some(panel);
         }
         if let Some(panel) = &self.imirror_panel {
             panel.update(ctx, |panel, ctx| panel.set_visible(is_visible, ctx));
         }
-        ctx.notify();
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn sync_imirror_visibility(&mut self, _ctx: &mut ViewContext<Self>) {}
+    pub fn sync_mode_panel_visibility(&mut self, _ctx: &mut ViewContext<Self>) {}
+
+    /// Captures the phone screen from the iMirror panel. Returns `false` if there is no panel.
+    #[cfg(target_os = "macos")]
+    pub fn capture_imirror_screenshot(&mut self, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(panel) = &self.imirror_panel else {
+            return false;
+        };
+        panel.update(ctx, |panel, ctx| panel.capture_screenshot(ctx));
+        true
+    }
 
     #[cfg(target_os = "macos")]
     fn render_imirror_content(&self, app: &AppContext) -> Box<dyn Element> {
@@ -580,6 +643,19 @@ impl RightPanelView {
 
     #[cfg(not(target_os = "macos"))]
     fn render_imirror_content(&self, app: &AppContext) -> Box<dyn Element> {
+        self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn render_ai_stats_content(&self, app: &AppContext) -> Box<dyn Element> {
+        match &self.ai_stats_panel {
+            Some(panel) => ChildView::new(panel).finish(),
+            None => self.render_simple_header(self.close_button(Appearance::as_ref(app), app)),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn render_ai_stats_content(&self, app: &AppContext) -> Box<dyn Element> {
         self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
     }
 
@@ -749,7 +825,7 @@ impl RightPanelView {
         let is_maximized = self.is_maximized(ctx);
         self.set_maximized(is_maximized, ctx);
 
-        self.sync_imirror_visibility(ctx);
+        self.sync_mode_panel_visibility(ctx);
         ctx.notify();
     }
 
@@ -917,6 +993,7 @@ impl RightPanelView {
         match self.mode(app) {
             RightPanelMode::CodeReview => {}
             RightPanelMode::IMirror => return self.render_imirror_content(app),
+            RightPanelMode::AiStats => return self.render_ai_stats_content(app),
         }
         let appearance = Appearance::as_ref(app);
         let close_button = self.close_button(appearance, app);

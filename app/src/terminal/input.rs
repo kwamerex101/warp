@@ -206,6 +206,8 @@ use crate::ai::harness_availability::{
     CloudAgentStartBlocker, HarnessAvailabilityModel, cloud_agent_start_blocker,
 };
 use crate::ai::llms::{LLMPreferences, LLMPreferencesEvent};
+use crate::ai::local_helper::prompt_history::{self, PastPrompt};
+use crate::ai::local_helper::{self, LocalAIHelper, LocalHelperFeature};
 use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::ai::predict::next_command_model::{
     NextCommandModel, NextCommandModelEvent, NextCommandSuggestionState, ZeroStateSuggestionInfo,
@@ -389,6 +391,8 @@ impl DropTargetData for InputDropTargetData {
 
 pub const DEBOUNCE_INPUT_DECORATION_PERIOD: Duration = Duration::from_millis(10);
 pub const DEBOUNCE_AI_QUERY_PREDICTION_PERIOD: Duration = Duration::from_millis(250);
+/// Below this, a prompt is too short for the local AI helper to guess the rest.
+const MIN_CHARS_FOR_PROMPT_COMPLETION: usize = 12;
 pub(super) const CLI_AGENT_RICH_INPUT_EDITOR_MAX_HEIGHT: f32 = 236.;
 pub(super) const CLI_AGENT_RICH_INPUT_EDITOR_TOP_PADDING: f32 = 10.;
 pub(super) const CLI_AGENT_RICH_INPUT_EDITOR_BOTTOM_PADDING: f32 = 8.;
@@ -10604,9 +10608,12 @@ impl Input {
 
         let is_ai_input_enabled = self.ai_input_model.as_ref(ctx).is_ai_input_enabled();
 
+        let ai_settings = AISettings::as_ref(ctx);
+        let prompt_autosuggestions_enabled = (FeatureFlag::PredictAMQueries.is_enabled()
+            && ai_settings.is_natural_language_autosuggestions_enabled(ctx))
+            || ai_settings.is_local_prompt_autosuggestions_available(ctx);
         if Self::is_nl_ai_autosuggestion_triggering_event(event)
-            && FeatureFlag::PredictAMQueries.is_enabled()
-            && AISettings::as_ref(ctx).is_natural_language_autosuggestions_enabled(ctx)
+            && prompt_autosuggestions_enabled
             && is_ai_input_enabled
             && !self.buffer_text(ctx).is_empty()
         {
@@ -11798,7 +11805,7 @@ impl Input {
     }
 
     /// Process paste event by checking clipboard for images and handling appropriately.
-    fn process_paste_event(&mut self, ctx: &mut ViewContext<Self>) {
+    pub(crate) fn process_paste_event(&mut self, ctx: &mut ViewContext<Self>) {
         // Read from app clipboard
         let content = ctx.clipboard().read();
 
@@ -14388,6 +14395,10 @@ impl Input {
         if let Some(future_handle) = self.predict_am_queries_future_handle.take() {
             future_handle.abort();
         }
+        if AISettings::as_ref(ctx).is_local_prompt_autosuggestions_available(ctx) {
+            self.predict_prompt_locally(ctx);
+            return;
+        }
 
         let block = &self.last_user_block_completed;
         if block.is_none() {
@@ -14463,6 +14474,93 @@ impl Input {
                 }
 
                 if let Some(suggestion) = maybe_suggestion {
+                    me.set_autosuggestion(
+                        suggestion,
+                        AutosuggestionType::AgentModeQuery {
+                            context_block_ids: vec![],
+                            was_intelligent_autosuggestion: true,
+                        },
+                        ctx,
+                    );
+                }
+            },
+        ));
+    }
+
+    /// Prompt ghost text without the Warp AI server: the rest of a past prompt that starts with
+    /// the buffer, or else a short completion from the local AI helper. The helper sees only the
+    /// typed text, the last command line and the working directory, never command output.
+    fn predict_prompt_locally(&mut self, ctx: &mut ViewContext<Self>) {
+        let typed = self.editor.as_ref(ctx).buffer_text(ctx);
+        if typed.trim().is_empty() {
+            return;
+        }
+        let (last_command, cwd) = match &self.last_user_block_completed {
+            Some(block) => {
+                let last_command = block
+                    .command_with_obfuscated_secrets
+                    .get_with(|compute| {
+                        let model = self.model.lock();
+                        compute(model.block_list())
+                    })
+                    .clone();
+                let cwd = block
+                    .serialized_block
+                    .get_with(|compute| {
+                        let model = self.model.lock();
+                        compute(model.block_list())
+                    })
+                    .pwd
+                    .clone();
+                (Some(last_command), cwd)
+            }
+            None => (None, None),
+        };
+        let warp_prompts: Vec<PastPrompt> = BlocklistAIHistoryModel::as_ref(ctx)
+            .all_ai_queries(None)
+            .filter(|query| prompt_history::completion_after(&query.query_text, &typed).is_some())
+            .map(|query| PastPrompt {
+                text: query.query_text,
+                project: query.working_directory,
+                timestamp_ms: query.start_time.timestamp_millis(),
+            })
+            .collect();
+        let local_helper = if typed.trim().chars().count() >= MIN_CHARS_FOR_PROMPT_COMPLETION {
+            LocalAIHelper::runner_for(LocalHelperFeature::PromptCompletion, ctx)
+        } else {
+            None
+        };
+
+        let buffer_at_request = typed.clone();
+        self.predict_am_queries_future_handle = Some(ctx.spawn(
+            async move {
+                if let Some(rest) =
+                    prompt_history::suggest_from_history(&typed, cwd.as_deref(), &warp_prompts)
+                {
+                    return Some(rest);
+                }
+                let local_helper = local_helper?;
+                let prompt = local_helper::prompt_completion_prompt(
+                    &typed,
+                    last_command.as_deref(),
+                    cwd.as_deref(),
+                );
+                match local_helper
+                    .complete(LocalHelperFeature::PromptCompletion, prompt)
+                    .await
+                {
+                    Ok(output) => local_helper::prompt_completion(&output, &typed),
+                    Err(err) => {
+                        log::debug!("Local AI helper gave no prompt completion: {err}");
+                        None
+                    }
+                }
+            },
+            move |me: &mut Self, suggestion: Option<String>, ctx: &mut ViewContext<Self>| {
+                if buffer_at_request != me.editor.as_ref(ctx).buffer_text(ctx) {
+                    return;
+                }
+                if let Some(suggestion) = suggestion {
                     me.set_autosuggestion(
                         suggestion,
                         AutosuggestionType::AgentModeQuery {

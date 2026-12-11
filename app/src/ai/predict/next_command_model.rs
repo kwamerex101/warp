@@ -28,6 +28,9 @@ use super::generate_ai_input_suggestions::{
 };
 use crate::ai::block_context::BlockContext;
 use crate::ai::blocklist::BlocklistAIController;
+use crate::ai::local_helper::{
+    self, LocalAIHelper, LocalHelperFeature, LocalHelperRunner, NextCommandPromptContext,
+};
 use crate::completer::SessionContext;
 #[cfg(feature = "local_fs")]
 use crate::persistence::{database_file_path_for_current_scope, establish_ro_connection};
@@ -62,6 +65,10 @@ const NUM_ADDITIONAL_PREV_COMMAND_CONTEXT_LLM: usize = 2;
 const ARG_GENERATOR_VALIDATION_TIMEOUT: Duration = Duration::from_millis(150);
 
 pub fn is_next_command_enabled(app: &warpui::AppContext) -> bool {
+    // Without the Warp AI server, suggestions come from local command history only.
+    if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+        return AISettings::as_ref(app).is_history_next_command_enabled();
+    }
     AISettings::as_ref(app).is_intelligent_autosuggestions_enabled(app)
         && UserWorkspaces::as_ref(app).is_next_command_enabled()
 }
@@ -381,6 +388,14 @@ impl NextCommandModel {
                     sessions.get_env_vars_for_session(session_id)
                 })
             });
+        let history_only = FeatureFlag::LocalOnlyNoAccount.is_enabled();
+        // Partial suggestions skip the helper: a local CLI takes seconds, by which time the user
+        // has typed on.
+        let local_helper = if history_only && prefix.is_none() {
+            LocalAIHelper::runner_for(LocalHelperFeature::NextCommand, ctx)
+        } else {
+            None
+        };
         self.next_command_abort_handle = Some(
             ctx.spawn(
                 async move {
@@ -431,6 +446,10 @@ impl NextCommandModel {
                             let (min_history_count, skip_llm_confidence_threshold) =
                                 if prefix.is_some() {
                                     (1, 0.1)
+                                } else if history_only {
+                                    // With no LLM to fall back on, the top history match is the
+                                    // best suggestion available.
+                                    (1, 0.0)
                                 } else {
                                     (2, 0.25)
                                 };
@@ -469,6 +488,35 @@ impl NextCommandModel {
 
                     // For zero-state next command suggestions, return the result immediately.
                     let Some(prefix) = prefix else {
+                        if history_only {
+                            let suggestion = match local_helper {
+                                Some(local_helper) => {
+                                    suggest_with_local_helper(
+                                        &local_helper,
+                                        &next_command_context,
+                                        completion_context.as_ref(),
+                                        session_env_vars.as_ref(),
+                                    )
+                                    .await
+                                }
+                                None => None,
+                            };
+                            let is_from_ai = suggestion.is_some();
+                            let response = suggestion
+                                .map(|command| GenerateAIInputSuggestionsResponseV2 {
+                                    commands: vec![command.clone()],
+                                    ai_queries: vec![],
+                                    most_likely_action: command,
+                                })
+                                .unwrap_or_default();
+                            return (
+                                Ok(response),
+                                request,
+                                is_from_ai,
+                                false,
+                                next_command_context,
+                            );
+                        }
                         return (
                             server_api
                                 .generate_ai_input_suggestions(&request, team_scope)
@@ -545,6 +593,16 @@ impl NextCommandModel {
                             }
                     };
 
+                    if history_only {
+                        return (
+                            Ok(GenerateAIInputSuggestionsResponseV2::default()),
+                            request,
+                            false,
+                            false,
+                            next_command_context,
+                        );
+                    }
+
                     // Only if we have no commands from history and no completions, use the LLM to generate a partial suggestion.
                     let response = server_api
                         .generate_ai_input_suggestions(&request, team_scope)
@@ -580,6 +638,7 @@ impl NextCommandModel {
             self.cached_zerostate_next_command_context = Some(next_command_context);
         }
         match result {
+            Ok(response) if response.most_likely_action.is_empty() => {}
             Ok(response) => {
                 if let Some(prefix) = &request.prefix {
                     if !response.most_likely_action.starts_with(prefix) {
@@ -615,6 +674,37 @@ impl NextCommandModel {
 }
 
 impl SingletonEntity for NextCommandModel {}
+
+/// A zero-state suggestion from the local AI helper, when it answers with one valid command.
+async fn suggest_with_local_helper(
+    local_helper: &LocalHelperRunner,
+    next_command_context: &NextCommandContext,
+    completion_context: Option<&SessionContext>,
+    session_env_vars: Option<&HashMap<String, String>>,
+) -> Option<String> {
+    let prompt = local_helper::next_command_prompt(
+        &NextCommandPromptContext::from_next_command_context(next_command_context),
+    );
+    let output = match local_helper
+        .complete(LocalHelperFeature::NextCommand, prompt)
+        .await
+    {
+        Ok(output) => output,
+        Err(err) => {
+            log::debug!("Local AI helper gave no next command: {err}");
+            return None;
+        }
+    };
+    let Some(command) = local_helper::single_command_line(&output) else {
+        log::debug!("Local AI helper did not answer with one command line");
+        return None;
+    };
+    if !is_command_valid(&command, completion_context, session_env_vars).await {
+        log::debug!("Discarding local AI helper next command that failed validation: `{command}`");
+        return None;
+    }
+    Some(command)
+}
 
 /// Validates that the arg is valid given its type (e.g. filepath exists if it's a filepath arg).
 /// This uses a file system call, so this function should be called only in background threads.

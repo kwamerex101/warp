@@ -32,6 +32,7 @@ pub enum HeaderToolbarItemKind {
     CodeReview,
     NotificationsMailbox,
     IMirror,
+    AiStats,
 }
 
 impl HeaderToolbarItemKind {
@@ -43,6 +44,7 @@ impl HeaderToolbarItemKind {
             Self::CodeReview => "Code Review",
             Self::NotificationsMailbox => "Notifications",
             Self::IMirror => "iMirror",
+            Self::AiStats => "AI stats",
         }
     }
 
@@ -54,6 +56,7 @@ impl HeaderToolbarItemKind {
             Self::CodeReview => Icon::Diff,
             Self::NotificationsMailbox => Icon::Inbox,
             Self::IMirror => Icon::Phone01,
+            Self::AiStats => Icon::BarChart,
         }
     }
 
@@ -79,11 +82,17 @@ impl HeaderToolbarItemKind {
             Self::CodeReview => cfg!(feature = "local_fs"),
             Self::NotificationsMailbox => FeatureFlag::HOANotifications.is_enabled(),
             Self::IMirror => Self::is_imirror_supported(),
+            Self::AiStats => Self::is_ai_stats_supported(),
         }
     }
 
     /// iMirror is a macOS app and its panel ships only in the personal local-only build.
     pub fn is_imirror_supported() -> bool {
+        cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
+    }
+
+    /// The AI stats panel reads local agent logs and ships only in the personal local-only build.
+    pub fn is_ai_stats_supported() -> bool {
         cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
     }
 
@@ -111,6 +120,9 @@ impl HeaderToolbarItemKind {
         if Self::is_imirror_supported() {
             items.push(Self::IMirror);
         }
+        if Self::is_ai_stats_supported() {
+            items.push(Self::AiStats);
+        }
         items.push(Self::AgentManagement);
         items
     }
@@ -128,6 +140,7 @@ impl HeaderToolbarItemKind {
             Self::CodeReview,
             Self::NotificationsMailbox,
             Self::IMirror,
+            Self::AiStats,
         ]
     }
 }

@@ -189,3 +189,23 @@ fn decodes_jpeg_into_raw_asset_bytes() {
     assert!(frame.bytes.starts_with(b"warp-img:"));
     assert!(decode_frame(1, b"not a jpeg").is_err());
 }
+
+#[test]
+fn converts_jpeg_screenshot_to_png() {
+    let image = image::RgbImage::from_pixel(4, 2, image::Rgb([10, 200, 10]));
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    let png = jpeg_to_png(&jpeg).unwrap();
+    assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+    let decoded = image::load_from_memory(&png).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (4, 2));
+    assert!(matches!(
+        jpeg_to_png(b"not a jpeg"),
+        Err(ClientError::Decode(_))
+    ));
+}

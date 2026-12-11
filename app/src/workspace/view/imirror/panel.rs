@@ -7,7 +7,9 @@ use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons;
+use warp_core::ui::theme::color::internal_colors;
 use warpui::r#async::Timer;
+use warpui::clipboard::ImageData;
 use warpui::elements::{
     Align, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Element, Empty, Flex,
     Image, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Shrinkable,
@@ -16,8 +18,8 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::image_cache::CacheOption;
 use warpui::platform::Cursor;
-use warpui::ui_components::button::ButtonVariant;
-use warpui::ui_components::components::UiComponent;
+use warpui::ui_components::button::{Button, ButtonVariant};
+use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{
     AppContext, BlurContext, Entity, FocusContext, ModelHandle, SingletonEntity, TypedActionView,
     View, ViewContext,
@@ -34,6 +36,7 @@ use crate::ui_components::buttons::icon_button_with_color;
 use crate::workspace::WorkspaceAction;
 
 const STATUS_DOT_SIZE: f32 = 8.;
+const SCREENSHOT_FILENAME: &str = "iphone-screenshot.png";
 
 #[derive(Clone, Debug)]
 pub enum IMirrorPanelAction {
@@ -54,13 +57,20 @@ pub enum IMirrorPanelAction {
     },
     Text(String),
     Home,
+    Screenshot,
     OpenInIMirror,
     Retry,
+}
+
+pub enum IMirrorPanelEvent {
+    /// A full-size PNG of the phone screen, or why capturing it failed.
+    Screenshot(Result<ImageData, String>),
 }
 
 #[derive(Default)]
 struct MouseStates {
     home: MouseStateHandle,
+    screenshot: MouseStateHandle,
     open_in_imirror: MouseStateHandle,
     close: MouseStateHandle,
     retry: MouseStateHandle,
@@ -73,6 +83,7 @@ pub struct IMirrorPanelView {
     scroll: ScrollBatch,
     is_visible: bool,
     is_focused: bool,
+    is_capturing_screenshot: bool,
     mouse_states: MouseStates,
 }
 
@@ -99,6 +110,7 @@ impl IMirrorPanelView {
             scroll: ScrollBatch::default(),
             is_visible: false,
             is_focused: false,
+            is_capturing_screenshot: false,
             mouse_states: MouseStates::default(),
         }
     }
@@ -118,6 +130,34 @@ impl IMirrorPanelView {
         self.model.update(ctx, |model, ctx| {
             model.set_surface_visible(view_id, surface, ctx);
         });
+    }
+
+    /// Captures the phone screen at full size and emits [`IMirrorPanelEvent::Screenshot`].
+    pub fn capture_screenshot(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.is_capturing_screenshot {
+            return;
+        }
+        let Some(connection) = self.model.as_ref(ctx).connection() else {
+            ctx.emit(IMirrorPanelEvent::Screenshot(Err(
+                "iMirror isn't connected".to_string(),
+            )));
+            return;
+        };
+        self.is_capturing_screenshot = true;
+        ctx.spawn(
+            async move { connection.screenshot_png().await },
+            |me, result, ctx| {
+                me.is_capturing_screenshot = false;
+                let result = result
+                    .map(|png| ImageData {
+                        data: png,
+                        mime_type: "image/png".to_string(),
+                        filename: Some(SCREENSHOT_FILENAME.to_string()),
+                    })
+                    .map_err(|err| format!("Couldn't capture the phone screen: {err}"));
+                ctx.emit(IMirrorPanelEvent::Screenshot(result));
+            },
+        );
     }
 
     fn panel_status(&self, app: &AppContext) -> PanelStatus {
@@ -217,6 +257,101 @@ impl IMirrorPanelView {
         .finish()
     }
 
+    /// A labelled pill button for the panel header. `primary` uses the theme accent so the main
+    /// action stands out from the secondary ones.
+    #[allow(clippy::too_many_arguments)]
+    fn render_icon_button(
+        &self,
+        icon: icons::Icon,
+        label: &'static str,
+        tooltip: &'static str,
+        primary: bool,
+        mouse_state: &MouseStateHandle,
+        action: IMirrorPanelAction,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let (background, hover_background, border, content_color) = if primary {
+            let accent = theme.accent();
+            (
+                accent,
+                theme.accent_button_color(),
+                accent,
+                theme.main_text_color(accent),
+            )
+        } else {
+            (
+                internal_colors::fg_overlay_2(theme),
+                internal_colors::fg_overlay_3(theme),
+                internal_colors::fg_overlay_3(theme),
+                theme.main_text_color(theme.background()),
+            )
+        };
+
+        let content = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                ConstrainedBox::new(icon.to_warpui_icon(content_color).finish())
+                    .with_width(14.)
+                    .with_height(14.)
+                    .finish(),
+            )
+            .with_child(
+                Container::new(
+                    Text::new_inline(label.to_string(), appearance.ui_font_family(), 12.)
+                        .with_style(Properties::default().weight(Weight::Semibold))
+                        .with_color(content_color.into())
+                        .finish(),
+                )
+                .with_margin_left(6.)
+                .finish(),
+            )
+            .finish();
+
+        let default_styles = UiComponentStyles {
+            height: Some(26.),
+            border_radius: Some(CornerRadius::with_all(Radius::Pixels(7.))),
+            border_width: Some(1.),
+            border_color: Some(border.into()),
+            background: Some(background.into()),
+            padding: Some(Coords {
+                top: 0.,
+                bottom: 0.,
+                left: 10.,
+                right: 10.,
+            }),
+            ..Default::default()
+        };
+        let tooltip_element = appearance
+            .ui_builder()
+            .tool_tip(tooltip.to_string())
+            .build()
+            .finish();
+        Container::new(
+            Button::new(
+                mouse_state.clone(),
+                default_styles,
+                Some(UiComponentStyles {
+                    background: Some(hover_background.into()),
+                    ..default_styles
+                }),
+                Some(UiComponentStyles {
+                    background: Some(hover_background.into()),
+                    ..default_styles
+                }),
+                None,
+            )
+            .with_custom_label(content)
+            .with_tooltip(move || tooltip_element)
+            .build()
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .with_cursor(Cursor::PointingHand)
+            .finish(),
+        )
+        .with_margin_right(6.)
+        .finish()
+    }
+
     fn render_text_button(
         &self,
         label: &str,
@@ -253,16 +388,33 @@ impl IMirrorPanelView {
             .finish();
 
         let mut right = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+        if matches!(status, PanelStatus::Live | PanelStatus::ViewOnly) {
+            right.add_child(self.render_icon_button(
+                icons::Icon::Camera,
+                "Screenshot",
+                "Add a screenshot of the phone to the chat",
+                true,
+                &self.mouse_states.screenshot,
+                IMirrorPanelAction::Screenshot,
+                appearance,
+            ));
+        }
         if status == PanelStatus::Live {
-            right.add_child(self.render_text_button(
+            right.add_child(self.render_icon_button(
+                icons::Icon::Home,
                 "Home",
+                "Press the phone's Home button",
+                false,
                 &self.mouse_states.home,
                 IMirrorPanelAction::Home,
                 appearance,
             ));
         }
-        right.add_child(self.render_text_button(
-            "Open in iMirror",
+        right.add_child(self.render_icon_button(
+            icons::Icon::LinkExternal,
+            "iMirror",
+            "Open in the iMirror app",
+            false,
             &self.mouse_states.open_in_imirror,
             IMirrorPanelAction::OpenInIMirror,
             appearance,
@@ -375,7 +527,7 @@ impl IMirrorPanelView {
 }
 
 impl Entity for IMirrorPanelView {
-    type Event = ();
+    type Event = IMirrorPanelEvent;
 }
 
 impl View for IMirrorPanelView {
@@ -442,6 +594,7 @@ impl TypedActionView for IMirrorPanelView {
                     model.send_input(super::client::InputEvent::Home, ctx);
                 });
             }
+            IMirrorPanelAction::Screenshot => self.capture_screenshot(ctx),
             IMirrorPanelAction::OpenInIMirror => {
                 self.model
                     .update(ctx, |model, ctx| model.open_in_imirror(ctx));

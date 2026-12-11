@@ -26,7 +26,7 @@ fn resolve_program_takes_the_first_candidate_found() {
 
 #[test]
 fn claude_launch_prefers_the_agent_adapter_over_its_old_name() {
-    let launch = LocalAgentLaunch::claude(PathBuf::from("/work"));
+    let launch = LocalAgentLaunch::claude(PathBuf::from("/work"), None);
     assert_eq!(launch.harness, Harness::Claude);
     assert_eq!(launch.cwd, PathBuf::from("/work"));
     let LocalAgentProgram::Process {
@@ -175,6 +175,7 @@ fn session(program: LocalAgentProgram, host: Arc<RecordingHost>) -> Harnessed {
             harness: Harness::Claude,
             program,
             cwd: std::env::temp_dir(),
+            model_config: None,
         },
         opening_prompt: "hello agent".to_owned(),
         host,

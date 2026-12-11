@@ -21,6 +21,7 @@ use ai_types::AIConversationId;
 use anyhow::{Context as _, Result, anyhow};
 use async_compat::Compat;
 use async_trait::async_trait;
+use cloud_object_models::HarnessModelConfig;
 use futures::future::BoxFuture;
 use futures::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
 use futures::stream::FuturesUnordered;
@@ -42,6 +43,7 @@ use super::attachments::AttachmentResolver;
 use super::connection::{AcpConnection, AgentRequestHandler, RpcError};
 use super::mapping::AcpTurnMapper;
 use super::mcp_projection::KnownMcpServers;
+use super::model_config::configure_saved_model_and_thinking_through_acp;
 use super::policy::{PolicyDecision, PolicyRequest};
 use super::protocol::{
     self, ClientCapabilities, ClientInfo, FsCapabilities, InitializeParams, InitializeResponse,
@@ -101,20 +103,20 @@ pub(crate) struct LocalAgentLaunch {
     pub harness: Harness,
     pub program: LocalAgentProgram,
     pub cwd: PathBuf,
+    /// The user's saved model and effort, set through the adapter's session settings. A value
+    /// the adapter does not offer is skipped, so the session runs on its default.
+    pub model_config: Option<HarnessModelConfig>,
 }
 
 impl LocalAgentLaunch {
     /// Claude Code through its ACP adapter, `claude-agent-acp`, which uses the user's own
     /// Claude login.
-    pub(crate) fn claude(cwd: PathBuf) -> Self {
+    pub(crate) fn claude(cwd: PathBuf, model_config: Option<HarnessModelConfig>) -> Self {
         Self {
             harness: Harness::Claude,
-            program: LocalAgentProgram::Process {
-                candidates: CLAUDE_ACP_PROGRAMS.map(str::to_owned).to_vec(),
-                args: Vec::new(),
-                install_hint: CLAUDE_ACP_INSTALL_HINT.to_owned(),
-            },
+            program: claude_adapter_program(),
             cwd,
+            model_config,
         }
     }
 
@@ -125,6 +127,7 @@ impl LocalAgentLaunch {
             harness,
             program: LocalAgentProgram::Unavailable(message),
             cwd,
+            model_config: None,
         }
     }
 
@@ -134,7 +137,17 @@ impl LocalAgentLaunch {
             harness,
             program: LocalAgentProgram::InProcess(agent),
             cwd,
+            model_config: None,
         }
+    }
+}
+
+/// Claude's ACP adapter on the user's `PATH`.
+pub(super) fn claude_adapter_program() -> LocalAgentProgram {
+    LocalAgentProgram::Process {
+        candidates: CLAUDE_ACP_PROGRAMS.map(str::to_owned).to_vec(),
+        args: Vec::new(),
+        install_hint: CLAUDE_ACP_INSTALL_HINT.to_owned(),
     }
 }
 
@@ -217,12 +230,7 @@ impl LocalAcpSession {
         ));
         // A GUI app launched from the Dock has a minimal `PATH`; the interactive shell's is the
         // one the user installed the adapter (and the `node` it runs on) under.
-        let interactive_path = if ctx.has_singleton_model::<LocalShellState>() {
-            LocalShellState::handle(ctx)
-                .update(ctx, |shell, ctx| shell.get_interactive_path_env_var(ctx))
-        } else {
-            futures::future::ready(None).boxed()
-        };
+        let interactive_path = LocalShellState::interactive_path_env_var(ctx);
 
         let session = LocalSession {
             launch,
@@ -299,6 +307,7 @@ impl LocalSession {
             harness,
             program,
             cwd,
+            model_config,
         } = launch;
 
         let agent = match connect(program, &cwd, path_env, &background).await {
@@ -315,7 +324,8 @@ impl LocalSession {
         let connection = Arc::new(connection);
 
         let handshake = {
-            let handshake = handshake(&connection, &cwd, &attachments).fuse();
+            let handshake =
+                handshake(&connection, &cwd, &attachments, model_config.as_ref()).fuse();
             pin_mut!(handshake);
             let timeout = Timer::after(HANDSHAKE_TIMEOUT).fuse();
             pin_mut!(timeout);
@@ -377,15 +387,15 @@ impl LocalSession {
 }
 
 /// The client's ends of the agent's stdio, and how to stop the agent.
-struct ConnectedAgent {
-    reader: Box<dyn AsyncRead + Send + Unpin>,
-    writer: Box<dyn AsyncWrite + Send + Unpin>,
+pub(super) struct ConnectedAgent {
+    pub reader: Box<dyn AsyncRead + Send + Unpin>,
+    pub writer: Box<dyn AsyncWrite + Send + Unpin>,
     /// Stops the agent once the connection has been closed. Dropping it unpolled stops the
     /// agent at once.
-    stop: BoxFuture<'static, ()>,
+    pub stop: BoxFuture<'static, ()>,
 }
 
-async fn connect(
+pub(super) async fn connect(
     program: LocalAgentProgram,
     cwd: &Path,
     path_env: Option<&str>,
@@ -508,32 +518,35 @@ fn connect_in_process(agent: InProcessAgent, background: &Arc<Background>) -> Co
 
 /// Runs `initialize` and opens a new session in `cwd`. Returns the session id and whether the
 /// agent takes steering.
+/// What this client tells an agent about itself at `initialize`.
+pub(super) fn initialize_params() -> InitializeParams {
+    InitializeParams {
+        protocol_version: PROTOCOL_VERSION,
+        client_capabilities: ClientCapabilities {
+            fs: FsCapabilities {
+                read_text_file: true,
+                write_text_file: true,
+            },
+            terminal: false,
+        },
+        client_info: ClientInfo {
+            name: "warp".to_owned(),
+            title: "Warp".to_owned(),
+            version: ChannelState::app_version()
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .to_owned(),
+        },
+    }
+}
+
 async fn handshake(
     connection: &AcpConnection,
     cwd: &Path,
     attachments: &AttachmentResolver,
+    model_config: Option<&HarnessModelConfig>,
 ) -> Result<(String, bool)> {
     let initialize: InitializeResponse = connection
-        .request(
-            protocol::METHOD_INITIALIZE,
-            InitializeParams {
-                protocol_version: PROTOCOL_VERSION,
-                client_capabilities: ClientCapabilities {
-                    fs: FsCapabilities {
-                        read_text_file: true,
-                        write_text_file: true,
-                    },
-                    terminal: false,
-                },
-                client_info: ClientInfo {
-                    name: "warp".to_owned(),
-                    title: "Warp".to_owned(),
-                    version: ChannelState::app_version()
-                        .unwrap_or(env!("CARGO_PKG_VERSION"))
-                        .to_owned(),
-                },
-            },
-        )
+        .request(protocol::METHOD_INITIALIZE, initialize_params())
         .await
         .context("initialize failed")?;
     let agent_description = initialize
@@ -557,7 +570,7 @@ async fn handshake(
     );
     attachments.set_prompt_capabilities(capabilities.prompt_capabilities);
     let clock = PhaseClock::start(HarnessSetupStage::SessionOpen, "opening its session");
-    let (session, _) = open_session(
+    let (mut session, _) = open_session(
         connection,
         SessionPlan::New,
         cwd.display().to_string(),
@@ -573,6 +586,7 @@ async fn handshake(
         ),
         Some(_) | None => error,
     })?;
+    configure_saved_model_and_thinking_through_acp(connection, &mut session, model_config).await?;
     Ok((session.session_id, steering_supported))
 }
 

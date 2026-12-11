@@ -241,6 +241,8 @@ pub enum ClientError {
     Status(reqwest::StatusCode),
     #[error("frame response is missing a valid X-Frame-Seq header")]
     MissingFrameSeq,
+    #[error("iMirror has no frame yet")]
+    NoFrame,
     #[error("failed to decode frame: {0}")]
     Decode(String),
 }
@@ -324,6 +326,25 @@ impl Connection {
         decode_frame(seq, &jpeg).map(FrameResponse::Frame)
     }
 
+    /// Fetches the newest frame at full size as PNG, for the clipboard.
+    pub async fn screenshot_png(&self) -> Result<Vec<u8>, ClientError> {
+        let jpeg = Compat::new(async {
+            let response = self
+                .client
+                .get(self.url("/v1/frame"))
+                .bearer_auth(&self.discovery.token)
+                .send()
+                .await?;
+            match response.status() {
+                reqwest::StatusCode::NO_CONTENT => Err(ClientError::NoFrame),
+                status if !status.is_success() => Err(ClientError::Status(status)),
+                _ => Ok(response.bytes().await?),
+            }
+        })
+        .await?;
+        jpeg_to_png(&jpeg)
+    }
+
     pub async fn send_input(&self, event: &InputEvent) -> Result<InputOutcome, ClientError> {
         let body = serde_json::to_vec(event).map_err(|err| ClientError::Decode(err.to_string()))?;
         self.post_json("/v1/input", body).await
@@ -357,6 +378,17 @@ impl Connection {
         })
         .await
     }
+}
+
+/// Re-encodes a JPEG frame as PNG, the format CLI agents read from the macOS clipboard.
+fn jpeg_to_png(jpeg: &[u8]) -> Result<Vec<u8>, ClientError> {
+    let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .map_err(|err| ClientError::Decode(err.to_string()))?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|err| ClientError::Decode(err.to_string()))?;
+    Ok(png)
 }
 
 fn decode_frame(seq: u64, jpeg: &[u8]) -> Result<DecodedFrame, ClientError> {

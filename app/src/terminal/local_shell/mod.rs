@@ -9,6 +9,8 @@ use command::r#async::Command;
 use futures::future::{BoxFuture, FutureExt};
 use warp_terminal::local_tty::shell::{ShellStarter, ShellStarterSourceOrWslName};
 use warp_terminal::shell::ShellType;
+#[cfg(feature = "local_tty")]
+use warpui::AppContext;
 use warpui::{Entity, ModelContext, SingletonEntity};
 
 #[cfg(feature = "local_tty")]
@@ -157,6 +159,15 @@ impl LocalShellState {
                 .ok()
         }
         .boxed()
+    }
+
+    /// [`Self::get_interactive_path_env_var`] on the app's local shell, or `None` when there is
+    /// no local shell model.
+    pub fn interactive_path_env_var(ctx: &mut AppContext) -> BoxFuture<'static, Option<String>> {
+        if !ctx.has_singleton_model::<Self>() {
+            return futures::future::ready(None).boxed();
+        }
+        Self::handle(ctx).update(ctx, |shell, ctx| shell.get_interactive_path_env_var(ctx))
     }
 
     /// Returns a future that will yield the PATH from an interactive login shell.

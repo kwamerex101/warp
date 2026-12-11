@@ -838,29 +838,39 @@ pub fn agent_backend_illustration(
     theme: &WarpTheme,
     backend: LocalAgentBackend,
 ) -> Box<dyn Element> {
-    const DIAMETER: f32 = 36.;
-    const ICON_SIZE: f32 = 20.;
     let palette = Palette::new(theme);
+    window_frame(
+        &palette,
+        Align::new(agent_logo(theme, backend, 36.)).finish(),
+    )
+}
+
+/// The agent's logo on a circle of its brand color, `diameter` wide.
+pub fn agent_logo(
+    theme: &WarpTheme,
+    backend: LocalAgentBackend,
+    diameter: f32,
+) -> Box<dyn Element> {
     let agent = backend_cli_agent(backend);
-    let brand_color = agent.brand_color().unwrap_or(palette.accent);
+    let brand_color = agent.brand_color().unwrap_or(theme.accent().into_solid());
     let icon_color = agent.brand_icon_color();
+    let icon_size = diameter * 5. / 9.;
     let icon_element = match agent.icon() {
         Some(icon) => sized(
             icon.to_warpui_icon(Fill::Solid(icon_color)).finish(),
-            ICON_SIZE,
-            ICON_SIZE,
+            icon_size,
+            icon_size,
         ),
         None => Empty::new().finish(),
     };
-    let logo = sized(
+    sized(
         Container::new(Align::new(icon_element).finish())
             .with_background_color(brand_color)
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(DIAMETER / 2.)))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(diameter / 2.)))
             .finish(),
-        DIAMETER,
-        DIAMETER,
-    );
-    window_frame(&palette, Align::new(logo).finish())
+        diameter,
+        diameter,
+    )
 }
 
 pub fn session_mode_illustration(theme: &WarpTheme, mode: DefaultSessionMode) -> Box<dyn Element> {
