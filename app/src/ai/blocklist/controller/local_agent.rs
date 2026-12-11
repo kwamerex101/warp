@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use ai::hooks::PromptProvenance;
 use ai_types::AIConversationId;
+use cloud_object_models::HarnessModelConfig;
 use futures::FutureExt as _;
 use warp_cli::agent::Harness;
 use warpui::{AppContext, ModelContext, SingletonEntity};
@@ -26,6 +27,7 @@ use crate::ai::agent_sdk::driver::harness::acp::{
     run_codex_exec_agent,
 };
 use crate::ai::blocklist::{BlocklistAIHistoryModel, QueuedQueryId, QueuedQueryModel};
+use crate::ai::local_agent_models::load_codex_catalog;
 use crate::settings::{AISettings, LocalAgentBackend};
 use crate::workspaces::user_workspaces::ResolvedTeamScope;
 
@@ -156,7 +158,13 @@ impl BlocklistAIController {
         self.unbind_native_prompt_conversation(ctx);
         self.bind_native_prompt_conversation(Some(conversation_id), ctx);
 
-        let launch = local_agent_launch(backend, self.local_agent_cwd(ctx));
+        let (model, effort) = AISettings::as_ref(ctx).local_agent_model_and_effort(backend);
+        let launch = local_agent_launch(
+            backend,
+            self.local_agent_cwd(ctx),
+            model.to_owned(),
+            effort.to_owned(),
+        );
         match LocalAcpSession::start(launch, prompt, self, ctx) {
             Ok(_) => self.local_agent_backend = Some(backend),
             Err(error) => {
@@ -190,25 +198,51 @@ impl BlocklistAIController {
     }
 }
 
-fn local_agent_launch(backend: LocalAgentBackend, cwd: PathBuf) -> LocalAgentLaunch {
+/// The launch for `backend` with the user's saved `model` and `effort` (empty for the agent's
+/// default). A saved value the agent no longer offers falls back to its default.
+fn local_agent_launch(
+    backend: LocalAgentBackend,
+    cwd: PathBuf,
+    model: String,
+    effort: String,
+) -> LocalAgentLaunch {
     match backend {
-        LocalAgentBackend::Claude => LocalAgentLaunch::claude(cwd),
+        LocalAgentBackend::Claude => {
+            LocalAgentLaunch::claude(cwd, claude_model_config(model, effort))
+        }
         LocalAgentBackend::Codex => match resolve_codex_program() {
-            Some(codex_program) => {
-                let config = CodexExecConfig {
-                    codex_program,
-                    sandbox: CodexSandbox::WorkspaceWrite,
-                    model: None,
-                };
-                LocalAgentLaunch::in_process(
-                    Harness::Codex,
-                    cwd,
-                    Box::new(move |stream| run_codex_exec_agent(stream, config).boxed()),
-                )
-            }
+            Some(codex_program) => LocalAgentLaunch::in_process(
+                Harness::Codex,
+                cwd,
+                Box::new(move |stream| {
+                    async move {
+                        // Read here, off the main thread, from Codex's own model cache.
+                        let selection = load_codex_catalog().resolve(&model, &effort);
+                        let config = CodexExecConfig {
+                            codex_program,
+                            sandbox: CodexSandbox::WorkspaceWrite,
+                            model: selection.model,
+                            reasoning_effort: selection.effort,
+                        };
+                        run_codex_exec_agent(stream, config).await
+                    }
+                    .boxed()
+                }),
+            ),
             None => LocalAgentLaunch::unavailable(Harness::Codex, cwd, CODEX_NOT_FOUND.to_owned()),
         },
     }
+}
+
+/// Claude's saved model and effort for its adapter, which checks them against what it offers.
+fn claude_model_config(model: String, effort: String) -> Option<HarnessModelConfig> {
+    if model.is_empty() && effort.is_empty() {
+        return None;
+    }
+    Some(HarnessModelConfig {
+        model_id: model,
+        reasoning_level: Some(effort).filter(|effort| !effort.is_empty()),
+    })
 }
 
 #[cfg(test)]

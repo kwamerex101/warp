@@ -5,6 +5,8 @@ mod client;
 mod input;
 mod model;
 mod panel;
+mod screenshot;
 mod surface;
 
-pub use panel::IMirrorPanelView;
+pub use panel::{IMirrorPanelEvent, IMirrorPanelView};
+pub use screenshot::screenshot_feedback;

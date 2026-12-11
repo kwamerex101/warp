@@ -922,6 +922,14 @@ pub fn initiate_relaunch_for_update(app: &mut AppContext) {
     }
 }
 
+/// Quits and reopens the app through the same path as an update relaunch, without applying an
+/// update. The user can still cancel the quit.
+pub fn relaunch(app: &mut AppContext) {
+    log::info!("Relaunching on request");
+    RelaunchModel::handle(app).update(app, RelaunchModel::request_relaunch);
+    app.terminate_app(TerminationMode::Cancellable, None);
+}
+
 /// Apply a pending update without relaunching. This is called at shutdown in case the user quit
 /// without updating. Returns `true` if there was a pending update to apply.
 ///

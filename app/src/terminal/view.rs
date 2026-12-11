@@ -7,6 +7,7 @@ pub mod block_onboarding;
 pub(crate) mod blocklist_filter;
 mod bookmarks;
 mod context_menu;
+pub(crate) mod image_paste;
 pub mod init;
 pub mod inline_banner;
 pub mod load_ai_conversation;
@@ -16026,8 +16027,7 @@ impl TerminalView {
         if let Some(correction) = corrections.into_iter().next() {
             let rule = correction.rule_applied;
 
-            if AISettings::as_ref(ctx).is_intelligent_autosuggestions_enabled(ctx)
-                && UserWorkspaces::as_ref(ctx).is_next_command_enabled()
+            if crate::ai::predict::next_command_model::is_next_command_enabled(ctx)
                 && COMMAND_CORRECTIONS_PREFERRED_DENYLIST.contains(rule.to_str())
             {
                 // Defer to Next Command if the rule is in the denylist.

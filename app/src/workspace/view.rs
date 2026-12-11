@@ -1,4 +1,6 @@
 pub(crate) mod agent_cli_launch_modal;
+#[cfg(target_os = "macos")]
+pub(crate) mod ai_stats;
 pub(crate) mod auto_handoff_sleep_modal;
 mod build_plan_migration_modal;
 pub(crate) mod chatgpt_plan_modal;
@@ -114,6 +116,8 @@ use warpui::accessibility::{
 };
 use warpui::assets::asset_cache::AssetSource;
 use warpui::clipboard::ClipboardContent;
+#[cfg(target_os = "macos")]
+use warpui::clipboard::ImageData;
 #[cfg(target_family = "wasm")]
 use warpui::elements::Percentage;
 use warpui::elements::{
@@ -686,6 +690,7 @@ pub(crate) const TOGGLE_PROJECT_EXPLORER_BINDING_NAME: &str = "workspace:toggle_
 pub(crate) const TOGGLE_WARP_DRIVE_BINDING_NAME: &str = "workspace:toggle_warp_drive";
 pub(crate) const TOGGLE_RIGHT_PANEL_BINDING_NAME: &str = "workspace:toggle_right_panel";
 pub(crate) const TOGGLE_IMIRROR_PANEL_BINDING_NAME: &str = "workspace:toggle_imirror_panel";
+pub(crate) const TOGGLE_AI_STATS_PANEL_BINDING_NAME: &str = "workspace:toggle_ai_stats_panel";
 pub(crate) const TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME: &str =
     "workspace:toggle_vertical_tabs_panel";
 pub(crate) const OPEN_GLOBAL_SEARCH_BINDING_NAME: &str = "workspace:open_global_search";
@@ -6860,6 +6865,14 @@ impl Workspace {
             RightPanelEvent::OpenLspLogs { log_path } => {
                 self.open_lsp_logs(&log_path, ctx);
             }
+            #[cfg(target_os = "macos")]
+            RightPanelEvent::IMirrorScreenshot(result) => {
+                self.send_imirror_screenshot_to_chat(result, ctx);
+            }
+            #[cfg(target_os = "macos")]
+            RightPanelEvent::OpenDirectoryInNewTab(path) => {
+                self.open_directory_in_new_tab(path, ctx);
+            }
         }
         #[cfg(not(feature = "local_fs"))]
         let _ = (event, ctx);
@@ -9885,7 +9898,7 @@ impl Workspace {
         }
 
         self.right_panel_view
-            .update(ctx, |view, ctx| view.sync_imirror_visibility(ctx));
+            .update(ctx, |view, ctx| view.sync_mode_panel_visibility(ctx));
         ctx.notify();
     }
 
@@ -9897,11 +9910,11 @@ impl Workspace {
         let previous_mode =
             Self::set_right_panel_mode(pane_group_handle, RightPanelMode::CodeReview, ctx);
         let is_open = pane_group_handle.as_ref(ctx).right_panel_open;
-        if is_open && previous_mode == RightPanelMode::IMirror {
+        if is_open && previous_mode != RightPanelMode::CodeReview {
             #[cfg(feature = "local_fs")]
             self.setup_code_review_panel(None, ctx);
             self.right_panel_view
-                .update(ctx, |view, ctx| view.sync_imirror_visibility(ctx));
+                .update(ctx, |view, ctx| view.sync_mode_panel_visibility(ctx));
             ctx.notify();
             return;
         }
@@ -9953,36 +9966,119 @@ impl Workspace {
         })
     }
 
-    fn toggle_imirror_panel(&mut self, ctx: &mut ViewContext<Self>) {
+    fn capture_imirror_screenshot(&mut self, ctx: &mut ViewContext<Self>) {
         if !HeaderToolbarItemKind::is_imirror_supported() {
             return;
         }
-        let pane_group_handle = self.active_tab_pane_group().clone();
-        let previous_mode =
-            Self::set_right_panel_mode(&pane_group_handle, RightPanelMode::IMirror, ctx);
-        let is_open = pane_group_handle.as_ref(ctx).right_panel_open;
-        match (is_open, previous_mode) {
-            (true, RightPanelMode::IMirror) => self.close_right_panel(&pane_group_handle, ctx),
-            (true, RightPanelMode::CodeReview) => {
-                self.right_panel_view.update(ctx, |view, ctx| {
-                    view.close_code_review(ctx);
-                    view.sync_imirror_visibility(ctx);
-                });
-                ctx.notify();
-            }
-            (false, RightPanelMode::CodeReview | RightPanelMode::IMirror) => {
-                self.update_right_panel_open_state(
-                    RightPanelUpdateParams {
-                        pane_group: &pane_group_handle,
-                        target_open_state: true,
-                        entrypoint: None,
-                        cli_agent: None,
-                        review_pane_context: None,
-                    },
+        #[cfg(target_os = "macos")]
+        {
+            let started = self
+                .right_panel_view
+                .update(ctx, |view, ctx| view.capture_imirror_screenshot(ctx));
+            if !started {
+                self.show_imirror_toast(
+                    DismissibleToast::error("Open the iMirror panel first".to_string()),
                     ctx,
                 );
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = ctx;
+    }
+
+    /// Puts the screenshot on the clipboard and pastes it into the tab's active session the way
+    /// Cmd+V would, then returns focus to that session so the user can type their prompt.
+    #[cfg(target_os = "macos")]
+    fn send_imirror_screenshot_to_chat(
+        &mut self,
+        result: Result<ImageData, String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let image = match result {
+            Ok(image) => image,
+            Err(message) => {
+                self.show_imirror_toast(DismissibleToast::error(message), ctx);
+                return;
+            }
+        };
+        ctx.clipboard().write(ClipboardContent {
+            images: Some(vec![image]),
+            ..Default::default()
+        });
+
+        let pane_group = self.active_tab_pane_group().clone();
+        let session = pane_group.read(ctx, |pane_group, ctx| {
+            pane_group
+                .active_session_id(ctx)
+                .zip(pane_group.active_session_view(ctx))
+        });
+        let target = session.and_then(|(pane_id, terminal_view)| {
+            let target = terminal_view.update(ctx, |view, ctx| view.paste_clipboard_image(ctx))?;
+            pane_group.update(ctx, |pane_group, ctx| {
+                pane_group.focus_pane_by_id(pane_id.into(), ctx);
+                pane_group.focus(ctx);
+            });
+            Some(target)
+        });
+        self.show_imirror_toast(
+            DismissibleToast::default(imirror::screenshot_feedback(target).to_string()),
+            ctx,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn show_imirror_toast(
+        &mut self,
+        toast: DismissibleToast<WorkspaceAction>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.toast_stack.update(ctx, |toast_stack, ctx| {
+            toast_stack.add_ephemeral_toast(toast, ctx);
+        });
+    }
+
+    /// Shows `mode` (iMirror or AI stats) in the right panel, or closes the panel if it already
+    /// shows `mode`.
+    fn toggle_mode_panel(&mut self, mode: RightPanelMode, ctx: &mut ViewContext<Self>) {
+        let is_supported = match mode {
+            RightPanelMode::IMirror => HeaderToolbarItemKind::is_imirror_supported(),
+            RightPanelMode::AiStats => HeaderToolbarItemKind::is_ai_stats_supported(),
+            RightPanelMode::CodeReview => false,
+        };
+        if !is_supported {
+            return;
+        }
+        let pane_group_handle = self.active_tab_pane_group().clone();
+        let previous_mode = Self::set_right_panel_mode(&pane_group_handle, mode, ctx);
+        let is_open = pane_group_handle.as_ref(ctx).right_panel_open;
+        if !is_open {
+            self.update_right_panel_open_state(
+                RightPanelUpdateParams {
+                    pane_group: &pane_group_handle,
+                    target_open_state: true,
+                    entrypoint: None,
+                    cli_agent: None,
+                    review_pane_context: None,
+                },
+                ctx,
+            );
+            return;
+        }
+        if previous_mode == mode {
+            self.close_right_panel(&pane_group_handle, ctx);
+            return;
+        }
+        let closes_code_review = match previous_mode {
+            RightPanelMode::CodeReview => true,
+            RightPanelMode::IMirror | RightPanelMode::AiStats => false,
+        };
+        self.right_panel_view.update(ctx, |view, ctx| {
+            if closes_code_review {
+                view.close_code_review(ctx);
+            }
+            view.sync_mode_panel_visibility(ctx);
+        });
+        ctx.notify();
     }
 
     #[cfg(feature = "local_fs")]
@@ -9997,10 +10093,10 @@ impl Workspace {
         let previous_mode =
             Self::set_right_panel_mode(pane_group_handle, RightPanelMode::CodeReview, ctx);
         if pane_group_handle.as_ref(ctx).right_panel_open {
-            if previous_mode == RightPanelMode::IMirror {
+            if previous_mode != RightPanelMode::CodeReview {
                 self.setup_code_review_panel(Some(context), ctx);
                 self.right_panel_view
-                    .update(ctx, |view, ctx| view.sync_imirror_visibility(ctx));
+                    .update(ctx, |view, ctx| view.sync_mode_panel_visibility(ctx));
             }
             if let Some(repo_path) = &context.repo_path {
                 self.right_panel_view.update(ctx, |right_panel, ctx| {
@@ -21133,22 +21229,63 @@ impl Workspace {
     }
 
     fn render_imirror_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
-        let pane_group = self.active_tab_pane_group().as_ref(ctx);
-        let is_active =
-            pane_group.right_panel_open && pane_group.right_panel_mode == RightPanelMode::IMirror;
-        let theme = appearance.theme();
-        let icon = ConstrainedBox::new(
-            Image::new(
-                AssetSource::Bundled {
-                    path: "bundled/png/imirror.png",
-                },
-                CacheOption::BySize,
-            )
-            .finish(),
+        let icon = Image::new(
+            AssetSource::Bundled {
+                path: "bundled/png/imirror.png",
+            },
+            CacheOption::BySize,
         )
-        .with_width(16.)
-        .with_height(16.)
         .finish();
+        self.render_mode_panel_button(RightPanelMode::IMirror, icon, appearance, ctx)
+    }
+
+    fn render_ai_stats_button(
+        &self,
+        appearance: &Appearance,
+        ctx: &AppContext,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let icon = Icon::BarChart
+            .to_warpui_icon(theme.sub_text_color(theme.background()))
+            .finish();
+        self.render_mode_panel_button(RightPanelMode::AiStats, icon, appearance, ctx)
+    }
+
+    /// A toolbar button that toggles `mode` in the right panel.
+    fn render_mode_panel_button(
+        &self,
+        mode: RightPanelMode,
+        icon: Box<dyn Element>,
+        appearance: &Appearance,
+        ctx: &AppContext,
+    ) -> Box<dyn Element> {
+        let (label, binding_name, mouse_state, action) = match mode {
+            RightPanelMode::IMirror => (
+                "iMirror",
+                TOGGLE_IMIRROR_PANEL_BINDING_NAME,
+                &self.mouse_states.imirror_icon,
+                WorkspaceAction::ToggleIMirrorPanel,
+            ),
+            RightPanelMode::AiStats => (
+                "AI stats",
+                TOGGLE_AI_STATS_PANEL_BINDING_NAME,
+                &self.mouse_states.ai_stats_icon,
+                WorkspaceAction::ToggleAiStatsPanel,
+            ),
+            RightPanelMode::CodeReview => (
+                "Code review",
+                TOGGLE_RIGHT_PANEL_BINDING_NAME,
+                &self.mouse_states.right_panel_icon,
+                WorkspaceAction::ToggleRightPanel,
+            ),
+        };
+        let pane_group = self.active_tab_pane_group().as_ref(ctx);
+        let is_active = pane_group.right_panel_open && pane_group.right_panel_mode == mode;
+        let theme = appearance.theme();
+        let icon = ConstrainedBox::new(icon)
+            .with_width(16.)
+            .with_height(16.)
+            .finish();
 
         let default_styles = UiComponentStyles {
             height: Some(24.),
@@ -21158,7 +21295,7 @@ impl Workspace {
             ..Default::default()
         };
         let mut button = Button::new(
-            self.mouse_states.imirror_icon.clone(),
+            mouse_state.clone(),
             default_styles,
             Some(UiComponentStyles {
                 background: Some(theme.surface_2().into()),
@@ -21181,11 +21318,11 @@ impl Workspace {
         let hoverable = button
             .with_tooltip(self.render_tab_bar_icon_button_tooltip(
                 appearance,
-                "iMirror".to_string(),
-                keybinding_name_to_display_string(TOGGLE_IMIRROR_PANEL_BINDING_NAME, ctx),
+                label.to_string(),
+                keybinding_name_to_display_string(binding_name, ctx),
             ))
             .build()
-            .on_click(|ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::ToggleIMirrorPanel));
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()));
 
         Container::new(Align::new(hoverable.finish()).finish()).finish()
     }
@@ -21673,6 +21810,7 @@ impl Workspace {
                 self.render_notifications_mailbox_button(appearance, ctx)
             }
             HeaderToolbarItemKind::IMirror => self.render_imirror_button(appearance, ctx),
+            HeaderToolbarItemKind::AiStats => self.render_ai_stats_button(appearance, ctx),
         };
         Some(
             Container::new(
@@ -23286,10 +23424,11 @@ impl Workspace {
                 }
                 Some(ChildView::new(&self.right_panel_view).finish())
             }
-            // iMirror shares the right panel, rendered in the code review slot.
+            // iMirror and AI stats share the right panel, rendered in the code review slot.
             HeaderToolbarItemKind::AgentManagement
             | HeaderToolbarItemKind::NotificationsMailbox
-            | HeaderToolbarItemKind::IMirror => None,
+            | HeaderToolbarItemKind::IMirror
+            | HeaderToolbarItemKind::AiStats => None,
         }
     }
 
@@ -23844,6 +23983,9 @@ impl Workspace {
             context
                 .set
                 .insert(flags::AUTO_DISMISS_RICH_INPUT_AFTER_SUBMIT_FLAG);
+        }
+        if *ai_settings.quick_ai_helper_enabled.value() {
+            context.set.insert(flags::QUICK_AI_HELPER_FLAG);
         }
         if *ai_settings.show_agent_notifications.value() {
             context.set.insert(flags::AGENT_IN_APP_NOTIFICATIONS_FLAG);
@@ -25133,7 +25275,9 @@ impl TypedActionView for Workspace {
                 let pane_group_handle = self.active_tab_pane_group().clone();
                 self.toggle_right_panel(&pane_group_handle, ctx);
             }
-            ToggleIMirrorPanel => self.toggle_imirror_panel(ctx),
+            ToggleIMirrorPanel => self.toggle_mode_panel(RightPanelMode::IMirror, ctx),
+            ToggleAiStatsPanel => self.toggle_mode_panel(RightPanelMode::AiStats, ctx),
+            IMirrorScreenshotToChat => self.capture_imirror_screenshot(ctx),
             #[cfg(feature = "local_fs")]
             OpenCodeReviewPanel(locator) => {
                 let pane_group_handle = self

@@ -16,16 +16,52 @@
 use std::path::Path;
 
 use crate::ai::generate_code_review_content::api::{GenerateCodeReviewContentRequest, OutputType};
+use crate::ai::local_helper::{self, LocalHelperError, LocalHelperFeature, LocalHelperRunner};
 use crate::code_review::diff_state::CommitChainMode;
 use crate::server::server_api::ai::AIClient;
 use crate::util::git::{self, Commit, PrInfo, get_branch_commit_messages, get_diff_for_pr};
+
+/// Where AI copy for code-review flows comes from.
+#[derive(Clone, Copy)]
+pub enum CodeReviewAi<'a> {
+    Server(&'a dyn AIClient),
+    /// The local CLI, in builds without the Warp AI server.
+    LocalHelper(&'a LocalHelperRunner),
+}
+
+impl CodeReviewAi<'_> {
+    async fn generate(self, request: GenerateCodeReviewContentRequest) -> anyhow::Result<String> {
+        match self {
+            Self::Server(ai_client) => Ok(ai_client
+                .generate_code_review_content(request)
+                .await?
+                .content),
+            Self::LocalHelper(local_helper) => {
+                let (feature, parse): (_, fn(&str) -> Option<String>) = match request.output_type {
+                    OutputType::CommitMessage => {
+                        (LocalHelperFeature::CommitMessage, local_helper::text_answer)
+                    }
+                    OutputType::PrTitle => (LocalHelperFeature::PrTitle, local_helper::pr_title),
+                    OutputType::PrDescription => {
+                        (LocalHelperFeature::PrDescription, local_helper::text_answer)
+                    }
+                };
+                let output = local_helper
+                    .complete(feature, local_helper::code_review_prompt(&request))
+                    .await
+                    .inspect_err(|err| log::debug!("Local AI helper gave no {feature:?}: {err}"))?;
+                Ok(parse(&output).ok_or(LocalHelperError::UnusableOutput)?)
+            }
+        }
+    }
+}
 
 /// Runs the commit chain — always commits, then optionally pushes, then
 /// optionally creates a PR per `mode` — and returns the post-chain delta
 /// (refreshed unpushed commits + upstream ref) plus any created PR. The delta
 /// is computed once after the whole chain settles.
 ///
-/// When the chain creates a PR, `ai_client` (when `Some`) generates the
+/// When the chain creates a PR, `ai` (when `Some`) generates the
 /// title/body with a `--fill` fallback; pass `None` to skip AI entirely.
 pub async fn run_commit_chain(
     repo_path: &Path,
@@ -33,7 +69,7 @@ pub async fn run_commit_chain(
     message: &str,
     include_unstaged: bool,
     branch: &str,
-    ai_client: Option<&dyn AIClient>,
+    ai: Option<CodeReviewAi<'_>>,
     path_env: Option<&str>,
 ) -> anyhow::Result<(Vec<Commit>, Option<String>, Option<PrInfo>)> {
     git::run_commit(repo_path, message, include_unstaged, path_env).await?;
@@ -45,7 +81,7 @@ pub async fn run_commit_chain(
         }
         CommitChainMode::CommitAndCreatePr => {
             git::run_push(repo_path, branch, path_env).await?;
-            Some(create_pr(repo_path, branch, ai_client, path_env).await?)
+            Some(create_pr(repo_path, branch, ai, path_env).await?)
         }
     };
     let (commits, upstream_ref) = git::compute_unpushed_state(repo_path).await;
@@ -63,16 +99,16 @@ pub async fn run_push(
     Ok(git::compute_unpushed_state(repo_path).await)
 }
 
-/// Creates a PR for `branch`. When `ai_client` is `Some`, generates the
+/// Creates a PR for `branch`. When `ai` is `Some`, generates the
 /// title/body via AI with a `gh pr create --fill` fallback; otherwise creates
 /// the PR with `--fill`.
 pub async fn create_pr(
     repo_path: &Path,
     branch: &str,
-    ai_client: Option<&dyn AIClient>,
+    ai: Option<CodeReviewAi<'_>>,
     path_env: Option<&str>,
 ) -> anyhow::Result<PrInfo> {
-    match ai_client {
+    match ai {
         Some(ai) => create_pr_with_ai_content(repo_path, branch, ai, path_env).await,
         None => git::create_pr(repo_path, None, None, path_env).await,
     }
@@ -84,22 +120,21 @@ pub async fn generate_commit_message(
     repo_path: &Path,
     branch_name: &str,
     include_unstaged: bool,
-    ai_client: &dyn AIClient,
+    ai: CodeReviewAi<'_>,
 ) -> anyhow::Result<String> {
     let diff = git::get_diff_for_commit_message(repo_path, include_unstaged).await?;
     // Skip the AI round trip when there's nothing to summarize.
     if diff.trim().is_empty() {
         anyhow::bail!("no changes to generate a commit message from");
     }
-    let generated = ai_client
-        .generate_code_review_content(GenerateCodeReviewContentRequest {
+    let generated = ai
+        .generate(GenerateCodeReviewContentRequest {
             output_type: OutputType::CommitMessage,
             diff,
             branch_name: branch_name.to_string(),
             commit_messages: Vec::new(),
         })
-        .await?
-        .content;
+        .await?;
     let trimmed = generated.trim();
     if trimmed.is_empty() {
         anyhow::bail!("AI returned an empty commit message");
@@ -114,7 +149,7 @@ pub async fn generate_commit_message(
 async fn create_pr_with_ai_content(
     repo_path: &Path,
     branch_name: &str,
-    code_review_ai: &dyn AIClient,
+    code_review_ai: CodeReviewAi<'_>,
     path_env: Option<&str>,
 ) -> anyhow::Result<PrInfo> {
     let diff = get_diff_for_pr(repo_path).await?;
@@ -136,19 +171,11 @@ async fn create_pr_with_ai_content(
     };
 
     match futures::try_join!(
-        code_review_ai.generate_code_review_content(title_req),
-        code_review_ai.generate_code_review_content(body_req),
+        code_review_ai.generate(title_req),
+        code_review_ai.generate(body_req),
     ) {
-        Ok((title_resp, body_resp))
-            if !title_resp.content.trim().is_empty() && !body_resp.content.trim().is_empty() =>
-        {
-            git::create_pr(
-                repo_path,
-                Some(&title_resp.content),
-                Some(&body_resp.content),
-                path_env,
-            )
-            .await
+        Ok((title, body)) if !title.trim().is_empty() && !body.trim().is_empty() => {
+            git::create_pr(repo_path, Some(&title), Some(&body), path_env).await
         }
         Ok(_) => {
             // Empty title/body would make `gh pr create` fail; fall back to --fill.

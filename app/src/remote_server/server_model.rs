@@ -93,7 +93,7 @@ use crate::ai::blocklist::{ReadFileContextResult, read_local_file_context};
 use crate::ai::skills::{
     BundledSkill, SkillManager, SkillManagerEvent, bundled_skill_snapshot_protos,
 };
-use crate::code_review::git_actions;
+use crate::code_review::git_actions::{self, CodeReviewAi};
 use crate::server::server_api::ServerApiProvider;
 use crate::terminal::model::session::command_executor::{
     ExecuteCommandOptions, LocalCommandExecutor,
@@ -3259,7 +3259,7 @@ impl ServerModel {
                     &message,
                     include_unstaged,
                     &branch,
-                    ai_client.as_deref(),
+                    ai_client.as_deref().map(CodeReviewAi::Server),
                     path_env,
                 )
                 .await
@@ -3393,7 +3393,12 @@ impl ServerModel {
                         "another git operation is in progress (merge, rebase, cherry-pick, or a lock file is present)"
                     );
                 }
-                git_actions::create_pr(&repo_path, &branch, ai_client.as_deref(), path_env.as_deref())
+                git_actions::create_pr(
+                    &repo_path,
+                    &branch,
+                    ai_client.as_deref().map(CodeReviewAi::Server),
+                    path_env.as_deref(),
+                )
                     .await
             },
             move |me, result, _ctx| {
@@ -3500,7 +3505,7 @@ impl ServerModel {
                     &repo_path,
                     &branch_name,
                     include_unstaged,
-                    ai_client.as_ref(),
+                    CodeReviewAi::Server(ai_client.as_ref()),
                 )
                 .await
             },

@@ -77,6 +77,8 @@ pub(crate) struct CodexExecConfig {
     pub codex_program: PathBuf,
     pub sandbox: CodexSandbox,
     pub model: Option<String>,
+    /// Passed as Codex's `model_reasoning_effort`, such as `low` or `high`.
+    pub reasoning_effort: Option<String>,
 }
 
 /// Finds the `codex` executable: on `PATH` first, then in the usual install locations.
@@ -533,6 +535,10 @@ fn codex_args(
     if let Some(model) = &config.model {
         args.push("-m".into());
         args.push(model.into());
+    }
+    if let Some(effort) = &config.reasoning_effort {
+        args.push("-c".into());
+        args.push(format!("model_reasoning_effort=\"{effort}\"").into());
     }
     args.push("-C".into());
     args.push(cwd.into());

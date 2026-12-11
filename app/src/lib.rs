@@ -2521,6 +2521,8 @@ pub(crate) fn initialize_app(
         // `LocalShellState` is available to capture it.
         HookRuntime::install_command_runner(ctx);
     }
+    // Finds the local CLIs on the interactive shell's PATH, so it follows `LocalShellState`.
+    ai::local_helper::init(ctx);
 
     // In a sandboxed Oz runner, mint IAP tokens by self-minting via Workload
     // Identity Federation (impersonating the IAP access service account). Gated

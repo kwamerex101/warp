@@ -148,6 +148,14 @@ impl IMirrorModel {
         }
     }
 
+    /// The live connection, if iMirror is currently reachable.
+    pub fn connection(&self) -> Option<Arc<Connection>> {
+        match self.phase {
+            Phase::Connected => self.connection.clone(),
+            Phase::Idle | Phase::Connecting | Phase::NotInstalled => None,
+        }
+    }
+
     pub fn frame_size(&self) -> Option<Vector2I> {
         self.frame_size
     }

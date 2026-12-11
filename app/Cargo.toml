@@ -61,6 +61,7 @@ async-broadcast.workspace = true
 async-channel.workspace = true
 async-compat.workspace = true
 async-fs.workspace = true
+async-lock.workspace = true
 async-recursion.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
