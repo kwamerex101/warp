@@ -16,6 +16,8 @@ pub mod global_search;
 pub(crate) mod imirror;
 pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
+#[cfg(target_os = "macos")]
+pub(crate) mod linear;
 pub(crate) mod onboarding;
 pub(crate) mod openwarp_launch_modal;
 pub(crate) mod orchestration_launch_modal;
@@ -691,6 +693,7 @@ pub(crate) const TOGGLE_WARP_DRIVE_BINDING_NAME: &str = "workspace:toggle_warp_d
 pub(crate) const TOGGLE_RIGHT_PANEL_BINDING_NAME: &str = "workspace:toggle_right_panel";
 pub(crate) const TOGGLE_IMIRROR_PANEL_BINDING_NAME: &str = "workspace:toggle_imirror_panel";
 pub(crate) const TOGGLE_AI_STATS_PANEL_BINDING_NAME: &str = "workspace:toggle_ai_stats_panel";
+pub(crate) const TOGGLE_LINEAR_PANEL_BINDING_NAME: &str = "workspace:toggle_linear_panel";
 pub(crate) const TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME: &str =
     "workspace:toggle_vertical_tabs_panel";
 pub(crate) const OPEN_GLOBAL_SEARCH_BINDING_NAME: &str = "workspace:open_global_search";
@@ -6873,6 +6876,10 @@ impl Workspace {
             RightPanelEvent::OpenDirectoryInNewTab(path) => {
                 self.open_directory_in_new_tab(path, ctx);
             }
+            #[cfg(target_os = "macos")]
+            RightPanelEvent::InsertTextInChat(text) => {
+                self.insert_text_in_chat(text, ctx);
+            }
         }
         #[cfg(not(feature = "local_fs"))]
         let _ = (event, ctx);
@@ -10026,6 +10033,36 @@ impl Workspace {
         );
     }
 
+    /// Puts `text` at the cursor of the tab's chat: Warp's input when it is visible, otherwise
+    /// the running CLI agent. Falls back to the clipboard when neither can take it.
+    #[cfg(target_os = "macos")]
+    fn insert_text_in_chat(&mut self, text: String, ctx: &mut ViewContext<Self>) {
+        let pane_group = self.active_tab_pane_group().clone();
+        let session = pane_group.read(ctx, |pane_group, ctx| {
+            pane_group
+                .active_session_id(ctx)
+                .zip(pane_group.active_session_view(ctx))
+        });
+        let inserted = session.is_some_and(|(pane_id, terminal_view)| {
+            let target = terminal_view.update(ctx, |view, ctx| view.insert_chat_text(&text, ctx));
+            if target.is_some() {
+                pane_group.update(ctx, |pane_group, ctx| {
+                    pane_group.focus_pane_by_id(pane_id.into(), ctx);
+                    pane_group.focus(ctx);
+                });
+            }
+            target.is_some()
+        });
+        if !inserted {
+            let id = text.trim().to_string();
+            ctx.clipboard().write(ClipboardContent::plain_text(text));
+            self.show_imirror_toast(
+                DismissibleToast::default(format!("Copied {id} to the clipboard")),
+                ctx,
+            );
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn show_imirror_toast(
         &mut self,
@@ -10037,12 +10074,13 @@ impl Workspace {
         });
     }
 
-    /// Shows `mode` (iMirror or AI stats) in the right panel, or closes the panel if it already
+    /// Shows `mode` (iMirror, AI stats or Linear) in the right panel, or closes the panel if it already
     /// shows `mode`.
     fn toggle_mode_panel(&mut self, mode: RightPanelMode, ctx: &mut ViewContext<Self>) {
         let is_supported = match mode {
             RightPanelMode::IMirror => HeaderToolbarItemKind::is_imirror_supported(),
             RightPanelMode::AiStats => HeaderToolbarItemKind::is_ai_stats_supported(),
+            RightPanelMode::Linear => HeaderToolbarItemKind::is_linear_supported(),
             RightPanelMode::CodeReview => false,
         };
         if !is_supported {
@@ -10070,7 +10108,7 @@ impl Workspace {
         }
         let closes_code_review = match previous_mode {
             RightPanelMode::CodeReview => true,
-            RightPanelMode::IMirror | RightPanelMode::AiStats => false,
+            RightPanelMode::IMirror | RightPanelMode::AiStats | RightPanelMode::Linear => false,
         };
         self.right_panel_view.update(ctx, |view, ctx| {
             if closes_code_review {
@@ -21251,6 +21289,14 @@ impl Workspace {
         self.render_mode_panel_button(RightPanelMode::AiStats, icon, appearance, ctx)
     }
 
+    fn render_linear_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let icon = Icon::LinearIssues
+            .to_warpui_icon(theme.sub_text_color(theme.background()))
+            .finish();
+        self.render_mode_panel_button(RightPanelMode::Linear, icon, appearance, ctx)
+    }
+
     /// A toolbar button that toggles `mode` in the right panel.
     fn render_mode_panel_button(
         &self,
@@ -21271,6 +21317,12 @@ impl Workspace {
                 TOGGLE_AI_STATS_PANEL_BINDING_NAME,
                 &self.mouse_states.ai_stats_icon,
                 WorkspaceAction::ToggleAiStatsPanel,
+            ),
+            RightPanelMode::Linear => (
+                "Linear",
+                TOGGLE_LINEAR_PANEL_BINDING_NAME,
+                &self.mouse_states.linear_icon,
+                WorkspaceAction::ToggleLinearPanel,
             ),
             RightPanelMode::CodeReview => (
                 "Code review",
@@ -21811,6 +21863,7 @@ impl Workspace {
             }
             HeaderToolbarItemKind::IMirror => self.render_imirror_button(appearance, ctx),
             HeaderToolbarItemKind::AiStats => self.render_ai_stats_button(appearance, ctx),
+            HeaderToolbarItemKind::Linear => self.render_linear_button(appearance, ctx),
         };
         Some(
             Container::new(
@@ -23424,11 +23477,12 @@ impl Workspace {
                 }
                 Some(ChildView::new(&self.right_panel_view).finish())
             }
-            // iMirror and AI stats share the right panel, rendered in the code review slot.
+            // iMirror, AI stats and Linear share the right panel, rendered in the code review slot.
             HeaderToolbarItemKind::AgentManagement
             | HeaderToolbarItemKind::NotificationsMailbox
             | HeaderToolbarItemKind::IMirror
-            | HeaderToolbarItemKind::AiStats => None,
+            | HeaderToolbarItemKind::AiStats
+            | HeaderToolbarItemKind::Linear => None,
         }
     }
 
@@ -25277,6 +25331,7 @@ impl TypedActionView for Workspace {
             }
             ToggleIMirrorPanel => self.toggle_mode_panel(RightPanelMode::IMirror, ctx),
             ToggleAiStatsPanel => self.toggle_mode_panel(RightPanelMode::AiStats, ctx),
+            ToggleLinearPanel => self.toggle_mode_panel(RightPanelMode::Linear, ctx),
             IMirrorScreenshotToChat => self.capture_imirror_screenshot(ctx),
             #[cfg(feature = "local_fs")]
             OpenCodeReviewPanel(locator) => {

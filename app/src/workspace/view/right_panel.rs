@@ -66,6 +66,8 @@ use crate::workspace::view::TOGGLE_RIGHT_PANEL_BINDING_NAME;
 use crate::workspace::view::ai_stats::{AiStatsPanelEvent, AiStatsPanelView};
 #[cfg(target_os = "macos")]
 use crate::workspace::view::imirror::{IMirrorPanelEvent, IMirrorPanelView};
+#[cfg(target_os = "macos")]
+use crate::workspace::view::linear::{LinearPanelEvent, LinearPanelView};
 
 /// Describes which agent destination is available for sending review comments.
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +405,7 @@ pub enum RightPanelMode {
     CodeReview,
     IMirror,
     AiStats,
+    Linear,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -441,6 +444,9 @@ pub enum RightPanelEvent {
     /// Open a terminal tab in this directory, from the AI stats sessions list.
     #[cfg(target_os = "macos")]
     OpenDirectoryInNewTab(PathBuf),
+    /// Text to put at the cursor of the tab's chat, from the Linear panel.
+    #[cfg(target_os = "macos")]
+    InsertTextInChat(String),
 }
 
 pub struct RightPanelView {
@@ -464,6 +470,9 @@ pub struct RightPanelView {
     /// Created the first time a pane group shows AI stats.
     #[cfg(target_os = "macos")]
     ai_stats_panel: Option<ViewHandle<AiStatsPanelView>>,
+    /// Created the first time a pane group shows Linear.
+    #[cfg(target_os = "macos")]
+    linear_panel: Option<ViewHandle<LinearPanelView>>,
 }
 
 impl RightPanelView {
@@ -555,6 +564,8 @@ impl RightPanelView {
             imirror_panel: None,
             #[cfg(target_os = "macos")]
             ai_stats_panel: None,
+            #[cfg(target_os = "macos")]
+            linear_panel: None,
         }
     }
 
@@ -565,8 +576,8 @@ impl RightPanelView {
             .unwrap_or_default()
     }
 
-    /// Runs the iMirror frame loop and AI stats polling only while the active pane group shows
-    /// that panel.
+    /// Runs the iMirror frame loop and AI stats and Linear polling only while the active pane
+    /// group shows that panel.
     #[cfg(target_os = "macos")]
     pub fn sync_mode_panel_visibility(&mut self, ctx: &mut ViewContext<Self>) {
         let visible_mode = self.active_pane_group.as_ref().and_then(|pane_group| {
@@ -585,7 +596,28 @@ impl RightPanelView {
                 && visible_mode == Some(RightPanelMode::AiStats),
             ctx,
         );
+        self.sync_linear_visibility(
+            HeaderToolbarItemKind::is_linear_supported()
+                && visible_mode == Some(RightPanelMode::Linear),
+            ctx,
+        );
         ctx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_linear_visibility(&mut self, is_visible: bool, ctx: &mut ViewContext<Self>) {
+        if is_visible && self.linear_panel.is_none() {
+            let panel = ctx.add_typed_action_view(LinearPanelView::new);
+            ctx.subscribe_to_view(&panel, |_, _, event, ctx| match event {
+                LinearPanelEvent::InsertText(text) => {
+                    ctx.emit(RightPanelEvent::InsertTextInChat(text.clone()));
+                }
+            });
+            self.linear_panel = Some(panel);
+        }
+        if let Some(panel) = &self.linear_panel {
+            panel.update(ctx, |panel, ctx| panel.set_visible(is_visible, ctx));
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -656,6 +688,19 @@ impl RightPanelView {
 
     #[cfg(not(target_os = "macos"))]
     fn render_ai_stats_content(&self, app: &AppContext) -> Box<dyn Element> {
+        self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn render_linear_content(&self, app: &AppContext) -> Box<dyn Element> {
+        match &self.linear_panel {
+            Some(panel) => ChildView::new(panel).finish(),
+            None => self.render_simple_header(self.close_button(Appearance::as_ref(app), app)),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn render_linear_content(&self, app: &AppContext) -> Box<dyn Element> {
         self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
     }
 
@@ -994,6 +1039,7 @@ impl RightPanelView {
             RightPanelMode::CodeReview => {}
             RightPanelMode::IMirror => return self.render_imirror_content(app),
             RightPanelMode::AiStats => return self.render_ai_stats_content(app),
+            RightPanelMode::Linear => return self.render_linear_content(app),
         }
         let appearance = Appearance::as_ref(app);
         let close_button = self.close_button(appearance, app);

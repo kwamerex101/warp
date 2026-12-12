@@ -386,6 +386,9 @@ pub enum WorkspaceAction {
     /// Shows local Claude Code and Codex usage in the right panel, or closes the panel if it
     /// already shows it.
     ToggleAiStatsPanel,
+    /// Shows the user's Linear issues in the right panel, or closes the panel if it already
+    /// shows them.
+    ToggleLinearPanel,
     /// Opens the code review panel (right panel) without toggling. If already open,
     /// switches to the target pane's repo. Used by vertical tabs diff stats chip.
     OpenCodeReviewPanel(PaneViewLocator),
@@ -1099,6 +1102,7 @@ impl WorkspaceAction {
             | ToggleIMirrorPanel
             | IMirrorScreenshotToChat
             | ToggleAiStatsPanel
+            | ToggleLinearPanel
             | OpenCodeReviewPanel(..)
             | ToggleVerticalTabsSettingsPopup
             | SetVerticalTabsDisplayGranularity(_)

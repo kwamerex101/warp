@@ -35,3 +35,24 @@ fn running_cli_agent_takes_the_image_when_input_is_hidden() {
 fn other_running_programs_take_nothing() {
     assert_eq!(image_paste_target(false, true, false), None);
 }
+
+#[test]
+fn text_goes_to_the_visible_input_even_without_ai() {
+    assert_eq!(
+        text_insert_target(true, false),
+        Some(ImagePasteTarget::Input)
+    );
+    assert_eq!(
+        text_insert_target(true, true),
+        Some(ImagePasteTarget::Input)
+    );
+}
+
+#[test]
+fn text_goes_to_a_running_cli_agent_when_input_is_hidden() {
+    assert_eq!(
+        text_insert_target(false, true),
+        Some(ImagePasteTarget::CliAgent)
+    );
+    assert_eq!(text_insert_target(false, false), None);
+}

@@ -42,6 +42,7 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) right_panel_icon: MouseStateHandle,
     pub(super) imirror_icon: MouseStateHandle,
     pub(super) ai_stats_icon: MouseStateHandle,
+    pub(super) linear_icon: MouseStateHandle,
     pub(super) notifications_mailbox: MouseStateHandle,
     pub(super) session_config_tab_config_chip_close: MouseStateHandle,
     pub(super) tools_panel_icon: MouseStateHandle,
