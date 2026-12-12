@@ -33,6 +33,7 @@ pub enum HeaderToolbarItemKind {
     NotificationsMailbox,
     IMirror,
     AiStats,
+    Linear,
 }
 
 impl HeaderToolbarItemKind {
@@ -45,6 +46,7 @@ impl HeaderToolbarItemKind {
             Self::NotificationsMailbox => "Notifications",
             Self::IMirror => "iMirror",
             Self::AiStats => "AI stats",
+            Self::Linear => "Linear",
         }
     }
 
@@ -57,6 +59,7 @@ impl HeaderToolbarItemKind {
             Self::NotificationsMailbox => Icon::Inbox,
             Self::IMirror => Icon::Phone01,
             Self::AiStats => Icon::BarChart,
+            Self::Linear => Icon::LinearIssues,
         }
     }
 
@@ -83,6 +86,7 @@ impl HeaderToolbarItemKind {
             Self::NotificationsMailbox => FeatureFlag::HOANotifications.is_enabled(),
             Self::IMirror => Self::is_imirror_supported(),
             Self::AiStats => Self::is_ai_stats_supported(),
+            Self::Linear => Self::is_linear_supported(),
         }
     }
 
@@ -93,6 +97,12 @@ impl HeaderToolbarItemKind {
 
     /// The AI stats panel reads local agent logs and ships only in the personal local-only build.
     pub fn is_ai_stats_supported() -> bool {
+        cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
+    }
+
+    /// The Linear panel signs in with the user's own OAuth app and ships only in the personal
+    /// local-only build.
+    pub fn is_linear_supported() -> bool {
         cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
     }
 
@@ -123,6 +133,9 @@ impl HeaderToolbarItemKind {
         if Self::is_ai_stats_supported() {
             items.push(Self::AiStats);
         }
+        if Self::is_linear_supported() {
+            items.push(Self::Linear);
+        }
         items.push(Self::AgentManagement);
         items
     }
@@ -141,6 +154,7 @@ impl HeaderToolbarItemKind {
             Self::NotificationsMailbox,
             Self::IMirror,
             Self::AiStats,
+            Self::Linear,
         ]
     }
 }
