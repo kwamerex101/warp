@@ -389,6 +389,14 @@ pub enum WorkspaceAction {
     /// Shows the user's Linear issues in the right panel, or closes the panel if it already
     /// shows them.
     ToggleLinearPanel,
+    /// Shows the browser in the right panel, or closes the panel if it already shows it.
+    ToggleBrowserPanel,
+    /// Adds the browser tool to the user's Claude Code and Codex settings.
+    BrowserConnectAgents,
+    /// Removes the browser tool from the user's Claude Code and Codex settings.
+    BrowserDisconnectAgents,
+    /// Stops the browser's Chrome.
+    BrowserStop,
     /// Opens the session history popover, or closes it if it is open.
     ToggleSessionHistory,
     ToggleSessionHistoryShowArchived,
@@ -1108,6 +1116,10 @@ impl WorkspaceAction {
             | IMirrorScreenshotToChat
             | ToggleAiStatsPanel
             | ToggleLinearPanel
+            | ToggleBrowserPanel
+            | BrowserConnectAgents
+            | BrowserDisconnectAgents
+            | BrowserStop
             | ToggleSessionHistory
             | ToggleSessionHistoryShowArchived
             | ToggleSessionHistoryIdleInWorking

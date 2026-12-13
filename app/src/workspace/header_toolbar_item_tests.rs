@@ -46,6 +46,7 @@ fn imirror_follows_local_only_flag_on_macos() {
                 HeaderToolbarItemKind::IMirror,
                 HeaderToolbarItemKind::AiStats,
                 HeaderToolbarItemKind::Linear,
+                HeaderToolbarItemKind::Browser,
                 HeaderToolbarItemKind::AgentManagement,
             ]
         );
@@ -150,6 +151,54 @@ fn linear_follows_local_only_flag_on_macos() {
         assert_eq!(position(HeaderToolbarItemKind::Linear), None);
     }
     assert!(HeaderToolbarItemKind::all_items().contains(&HeaderToolbarItemKind::Linear));
+}
+
+#[test]
+fn browser_follows_local_only_flag_on_macos() {
+    let _flag = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    let expected = cfg!(target_os = "macos");
+    App::test((), |mut app| async move {
+        initialize_settings_for_tests(&mut app);
+        app.read(|ctx| {
+            assert_eq!(HeaderToolbarItemKind::Browser.is_supported(ctx), expected);
+            assert_eq!(HeaderToolbarItemKind::Browser.is_available(ctx), expected);
+        });
+    });
+    let left = HeaderToolbarItemKind::default_left();
+    let position = |item| left.iter().position(|kind| *kind == item);
+    if expected {
+        assert_eq!(
+            position(HeaderToolbarItemKind::Browser),
+            position(HeaderToolbarItemKind::Linear).map(|index| index + 1),
+            "Browser sits right after Linear"
+        );
+    } else {
+        assert_eq!(position(HeaderToolbarItemKind::Browser), None);
+    }
+    assert!(HeaderToolbarItemKind::all_items().contains(&HeaderToolbarItemKind::Browser));
+}
+
+#[test]
+fn saved_configs_without_browser_still_deserialize() {
+    let kinds: Vec<HeaderToolbarItemKind> =
+        serde_json::from_str(r#"["TabsPanel","ToolsPanel","IMirror","AiStats","Linear"]"#).unwrap();
+    assert_eq!(kinds.len(), 5);
+    assert!(!kinds.contains(&HeaderToolbarItemKind::Browser));
+    let browser: HeaderToolbarItemKind = serde_json::from_str(r#""Browser""#).unwrap();
+    assert_eq!(browser, HeaderToolbarItemKind::Browser);
+}
+
+#[test]
+fn browser_is_unsupported_without_local_only_flag() {
+    let _flag = FeatureFlag::LocalOnlyNoAccount.override_enabled(false);
+    App::test((), |mut app| async move {
+        initialize_settings_for_tests(&mut app);
+        app.read(|ctx| {
+            assert!(!HeaderToolbarItemKind::Browser.is_supported(ctx));
+            assert!(!HeaderToolbarItemKind::Browser.is_available(ctx));
+        });
+    });
+    assert!(!HeaderToolbarItemKind::default_left().contains(&HeaderToolbarItemKind::Browser));
 }
 
 #[test]

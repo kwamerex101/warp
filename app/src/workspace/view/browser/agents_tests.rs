@@ -1,0 +1,148 @@
+use super::*;
+
+const EXPECTED_TABLE: &str = "[mcp_servers.warposs-browser]\ncommand = \"npx\"\nargs = [\"-y\", \"chrome-devtools-mcp@1.16.0\", \"--browser-url=http://127.0.0.1:9339\"]\n";
+
+fn table_count(config: &str) -> usize {
+    config.matches("[mcp_servers.warposs-browser]").count()
+}
+
+#[test]
+fn mcp_args_are_pinned() {
+    assert_eq!(
+        mcp_args(),
+        vec![
+            "-y",
+            "chrome-devtools-mcp@1.16.0",
+            "--browser-url=http://127.0.0.1:9339"
+        ]
+    );
+}
+
+#[test]
+fn adds_server_to_empty_config() {
+    let updated = codex_config_with_server("").unwrap();
+    assert_eq!(updated, EXPECTED_TABLE);
+    assert!(codex_has_server(&updated));
+}
+
+#[test]
+fn adds_server_preserving_comments_and_other_servers() {
+    let existing = "# my settings\nmodel = \"gpt-5\" # trailing\n\n[mcp_servers.other]\n# keep me\ncommand = \"other-cmd\"\nargs = [\"a\"]\n";
+    let updated = codex_config_with_server(existing).unwrap();
+    assert!(updated.starts_with(existing));
+    assert!(updated.contains("# keep me"));
+    assert!(updated.contains("# trailing"));
+    assert!(updated.contains(EXPECTED_TABLE));
+}
+
+#[test]
+fn connect_is_idempotent() {
+    let once = codex_config_with_server("model = \"x\"\n").unwrap();
+    let twice = codex_config_with_server(&once).unwrap();
+    assert_eq!(table_count(&twice), 1);
+    assert_eq!(once, twice);
+}
+
+#[test]
+fn replaces_stale_args() {
+    let existing = "[mcp_servers.warposs-browser]\n# note\ncommand = \"node\"\nargs = [\"old\"]\n\n[mcp_servers.other]\ncommand = \"x\"\n";
+    let updated = codex_config_with_server(existing).unwrap();
+    assert_eq!(table_count(&updated), 1);
+    assert!(updated.contains("command = \"npx\""));
+    assert!(!updated.contains("old"));
+    assert!(!updated.contains("\"node\""));
+    assert!(updated.contains("# note"));
+    assert!(updated.contains("[mcp_servers.other]"));
+}
+
+#[test]
+fn remove_drops_only_our_table() {
+    let existing = "# top\n[mcp_servers.other]\ncommand = \"x\"\n\n[mcp_servers.warposs-browser]\ncommand = \"npx\"\nargs = [\"-y\"]\n\n[mcp_servers.third]\ncommand = \"y\"\n";
+    let updated = codex_config_with_server(existing)
+        .and_then(|with| codex_config_without_server(&with))
+        .unwrap();
+    assert!(!codex_has_server(&updated));
+    assert!(updated.contains("# top"));
+    assert!(updated.contains("[mcp_servers.other]"));
+    assert!(updated.contains("[mcp_servers.third]"));
+}
+
+#[test]
+fn remove_when_absent_is_unchanged() {
+    let existing = "# c\nmodel = \"x\"\n\n[mcp_servers.other]\ncommand = \"x\"\n";
+    assert_eq!(codex_config_without_server(existing).unwrap(), existing);
+}
+
+#[test]
+fn has_server_detects_table() {
+    assert!(!codex_has_server(""));
+    assert!(!codex_has_server("[mcp_servers.other]\ncommand = \"x\"\n"));
+    assert!(codex_has_server(EXPECTED_TABLE));
+    assert!(!codex_has_server("not = [valid"));
+}
+
+#[test]
+fn malformed_toml_is_error() {
+    assert!(codex_config_with_server("not = [valid").is_err());
+    assert!(codex_config_without_server("not = [valid").is_err());
+}
+
+#[test]
+fn mcp_servers_of_wrong_type_is_error() {
+    assert!(codex_config_with_server("mcp_servers = 3\n").is_err());
+}
+
+#[test]
+fn writes_backup_and_updates_file_keeping_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "# hi\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    write_codex_config(&path, codex_config_with_server).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("config.toml.bak-warposs")).unwrap(),
+        "# hi\n"
+    );
+    assert!(codex_has_server(&std::fs::read_to_string(&path).unwrap()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn write_creates_missing_config_without_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    write_codex_config(&path, codex_config_with_server).unwrap();
+    assert!(codex_has_server(&std::fs::read_to_string(&path).unwrap()));
+    assert!(!dir.path().join("config.toml.bak-warposs").exists());
+}
+
+#[test]
+fn write_leaves_malformed_file_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "not = [valid").unwrap();
+    assert!(write_codex_config(&path, codex_config_with_server).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not = [valid");
+}
+
+#[test]
+fn last_stderr_line_is_reported() {
+    assert_eq!(
+        last_message_line(b"warn\n\nreal failure \n\n", b""),
+        Some("real failure".to_owned())
+    );
+    assert_eq!(
+        last_message_line(b"", b"out only\n"),
+        Some("out only".to_owned())
+    );
+    assert_eq!(last_message_line(b" \n", b""), None);
+}

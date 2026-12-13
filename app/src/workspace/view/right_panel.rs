@@ -65,6 +65,8 @@ use crate::workspace::view::TOGGLE_RIGHT_PANEL_BINDING_NAME;
 #[cfg(target_os = "macos")]
 use crate::workspace::view::ai_stats::{AiStatsPanelEvent, AiStatsPanelView};
 #[cfg(target_os = "macos")]
+use crate::workspace::view::browser::{BrowserCommand, BrowserPanelEvent, BrowserPanelView};
+#[cfg(target_os = "macos")]
 use crate::workspace::view::imirror::{IMirrorPanelEvent, IMirrorPanelView};
 #[cfg(target_os = "macos")]
 use crate::workspace::view::linear::{LinearPanelEvent, LinearPanelView};
@@ -406,6 +408,7 @@ pub enum RightPanelMode {
     IMirror,
     AiStats,
     Linear,
+    Browser,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -438,9 +441,13 @@ pub enum RightPanelEvent {
     OpenLspLogs {
         log_path: PathBuf,
     },
-    /// A phone screenshot to hand to the tab's session, or why capturing it failed.
+    /// A screenshot from the iMirror or browser panel to hand to the tab's session, or why
+    /// capturing it failed.
     #[cfg(target_os = "macos")]
-    IMirrorScreenshot(Result<ImageData, String>),
+    ScreenshotForChat(Result<ImageData, String>),
+    /// A short message for the user, from the browser panel.
+    #[cfg(target_os = "macos")]
+    Toast(String),
     /// Open a terminal tab in this directory, from the AI stats sessions list.
     #[cfg(target_os = "macos")]
     OpenDirectoryInNewTab(PathBuf),
@@ -473,6 +480,9 @@ pub struct RightPanelView {
     /// Created the first time a pane group shows Linear.
     #[cfg(target_os = "macos")]
     linear_panel: Option<ViewHandle<LinearPanelView>>,
+    /// Created the first time a pane group shows the browser.
+    #[cfg(target_os = "macos")]
+    browser_panel: Option<ViewHandle<BrowserPanelView>>,
 }
 
 impl RightPanelView {
@@ -566,6 +576,8 @@ impl RightPanelView {
             ai_stats_panel: None,
             #[cfg(target_os = "macos")]
             linear_panel: None,
+            #[cfg(target_os = "macos")]
+            browser_panel: None,
         }
     }
 
@@ -576,7 +588,7 @@ impl RightPanelView {
             .unwrap_or_default()
     }
 
-    /// Runs the iMirror frame loop and AI stats and Linear polling only while the active pane
+    /// Runs the iMirror and browser frame loops and AI stats and Linear polling only while the active pane
     /// group shows that panel.
     #[cfg(target_os = "macos")]
     pub fn sync_mode_panel_visibility(&mut self, ctx: &mut ViewContext<Self>) {
@@ -601,7 +613,45 @@ impl RightPanelView {
                 && visible_mode == Some(RightPanelMode::Linear),
             ctx,
         );
+        self.sync_browser_visibility(
+            HeaderToolbarItemKind::is_browser_supported()
+                && visible_mode == Some(RightPanelMode::Browser),
+            ctx,
+        );
         ctx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_browser_visibility(&mut self, is_visible: bool, ctx: &mut ViewContext<Self>) {
+        if is_visible && self.browser_panel.is_none() {
+            let panel = ctx.add_typed_action_view(BrowserPanelView::new);
+            ctx.subscribe_to_view(&panel, |_, _, event, ctx| match event {
+                BrowserPanelEvent::Screenshot(result) => {
+                    ctx.emit(RightPanelEvent::ScreenshotForChat(result.clone()));
+                }
+                BrowserPanelEvent::Toast(message) => {
+                    ctx.emit(RightPanelEvent::Toast(message.clone()));
+                }
+            });
+            self.browser_panel = Some(panel);
+        }
+        if let Some(panel) = &self.browser_panel {
+            panel.update(ctx, |panel, ctx| panel.set_visible(is_visible, ctx));
+        }
+    }
+
+    /// Runs `command` on the browser panel. Returns `false` if there is no panel.
+    #[cfg(target_os = "macos")]
+    pub fn run_browser_command(
+        &mut self,
+        command: BrowserCommand,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        let Some(panel) = &self.browser_panel else {
+            return false;
+        };
+        panel.update(ctx, |panel, ctx| panel.run_command(command, ctx));
+        true
     }
 
     #[cfg(target_os = "macos")]
@@ -642,7 +692,7 @@ impl RightPanelView {
             let panel = ctx.add_typed_action_view(IMirrorPanelView::new);
             ctx.subscribe_to_view(&panel, |_, _, event, ctx| match event {
                 IMirrorPanelEvent::Screenshot(result) => {
-                    ctx.emit(RightPanelEvent::IMirrorScreenshot(result.clone()));
+                    ctx.emit(RightPanelEvent::ScreenshotForChat(result.clone()));
                 }
             });
             self.imirror_panel = Some(panel);
@@ -688,6 +738,19 @@ impl RightPanelView {
 
     #[cfg(not(target_os = "macos"))]
     fn render_ai_stats_content(&self, app: &AppContext) -> Box<dyn Element> {
+        self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn render_browser_content(&self, app: &AppContext) -> Box<dyn Element> {
+        match &self.browser_panel {
+            Some(panel) => ChildView::new(panel).finish(),
+            None => self.render_simple_header(self.close_button(Appearance::as_ref(app), app)),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn render_browser_content(&self, app: &AppContext) -> Box<dyn Element> {
         self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
     }
 
@@ -1040,6 +1103,7 @@ impl RightPanelView {
             RightPanelMode::IMirror => return self.render_imirror_content(app),
             RightPanelMode::AiStats => return self.render_ai_stats_content(app),
             RightPanelMode::Linear => return self.render_linear_content(app),
+            RightPanelMode::Browser => return self.render_browser_content(app),
         }
         let appearance = Appearance::as_ref(app);
         let close_button = self.close_button(appearance, app);

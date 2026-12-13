@@ -34,6 +34,7 @@ pub enum HeaderToolbarItemKind {
     IMirror,
     AiStats,
     Linear,
+    Browser,
     SessionHistory,
 }
 
@@ -48,6 +49,7 @@ impl HeaderToolbarItemKind {
             Self::IMirror => "iMirror",
             Self::AiStats => "AI stats",
             Self::Linear => "Linear",
+            Self::Browser => "Browser",
             Self::SessionHistory => "Sessions",
         }
     }
@@ -62,6 +64,7 @@ impl HeaderToolbarItemKind {
             Self::IMirror => Icon::Phone01,
             Self::AiStats => Icon::BarChart,
             Self::Linear => Icon::LinearIssues,
+            Self::Browser => Icon::Globe,
             Self::SessionHistory => Icon::Eye,
         }
     }
@@ -90,6 +93,7 @@ impl HeaderToolbarItemKind {
             Self::IMirror => Self::is_imirror_supported(),
             Self::AiStats => Self::is_ai_stats_supported(),
             Self::Linear => Self::is_linear_supported(),
+            Self::Browser => Self::is_browser_supported(),
             Self::SessionHistory => Self::is_session_history_supported(),
         }
     }
@@ -107,6 +111,12 @@ impl HeaderToolbarItemKind {
     /// The Linear panel signs in with the user's own OAuth app and ships only in the personal
     /// local-only build.
     pub fn is_linear_supported() -> bool {
+        cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
+    }
+
+    /// The browser panel runs a local Chrome and ships only in the personal local-only build on
+    /// macOS.
+    pub fn is_browser_supported() -> bool {
         cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
     }
 
@@ -146,6 +156,9 @@ impl HeaderToolbarItemKind {
         if Self::is_linear_supported() {
             items.push(Self::Linear);
         }
+        if Self::is_browser_supported() {
+            items.push(Self::Browser);
+        }
         items.push(Self::AgentManagement);
         items
     }
@@ -170,6 +183,7 @@ impl HeaderToolbarItemKind {
             Self::IMirror,
             Self::AiStats,
             Self::Linear,
+            Self::Browser,
             Self::SessionHistory,
         ]
     }

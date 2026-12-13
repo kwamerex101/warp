@@ -2874,6 +2874,14 @@ pub(crate) fn app_callbacks(
                 manager.terminate(ctx);
             });
 
+            #[cfg(target_os = "macos")]
+            {
+                use crate::workspace::view::browser::model::BrowserModel;
+                if ctx.has_singleton_model::<BrowserModel>() {
+                    BrowserModel::handle(ctx).update(ctx, |browser, _| browser.shutdown());
+                }
+            }
+
             // We want to tear down the terminal server before relaunching for
             // autoupdate, to ensure we're not running any extra Warp processes
             // when we bring up the new process.  Additionally, this must occur
