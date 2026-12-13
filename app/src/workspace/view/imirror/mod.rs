@@ -9,5 +9,7 @@ mod screenshot;
 mod surface;
 
 pub use client::is_installed;
+pub use input::aspect_fit;
 pub use panel::{IMirrorPanelEvent, IMirrorPanelView};
 pub use screenshot::screenshot_feedback;
+pub use surface::SurfaceHandle;

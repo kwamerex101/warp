@@ -507,6 +507,16 @@ define_settings_group!(TabSettings, settings: [
         toml_path: "appearance.session_history.group_by_project",
         description: "Whether the session history popover sorts sessions by project folder.",
     },
+    browser_last_url: BrowserLastUrl {
+        type: String,
+        default: String::new(),
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "browser.last_url",
+        description: "The page the browser panel had open last. Empty opens a blank page.",
+    },
     show_code_review_button: ShowCodeReviewButton {
         type: bool,
         default: true,

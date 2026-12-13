@@ -39,6 +39,24 @@ impl SurfaceState {
     pub fn pixel_width(&self) -> Option<f32> {
         self.size.map(|size| size.x() * self.scale_factor)
     }
+
+    pub(crate) fn record_paint(&mut self, size: Option<Vector2F>, scale_factor: f32) {
+        self.size = size;
+        self.scale_factor = scale_factor;
+    }
+
+    pub(crate) fn begin_press(&mut self) {
+        self.pressed = true;
+    }
+
+    pub(crate) fn is_pressed(&self) -> bool {
+        self.pressed
+    }
+
+    /// Ends a press, returning whether one was in progress.
+    pub(crate) fn end_press(&mut self) -> bool {
+        std::mem::take(&mut self.pressed)
+    }
 }
 
 pub struct MirrorSurface {
@@ -104,9 +122,9 @@ impl Element for MirrorSurface {
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, ctx.scene.z_index()));
         {
-            let mut surface = self.surface.borrow_mut();
-            surface.size = self.size;
-            surface.scale_factor = ctx.scene.scale_factor();
+            self.surface
+                .borrow_mut()
+                .record_paint(self.size, ctx.scene.scale_factor());
         }
         self.child.paint(origin, ctx, app);
         self.child_max_z_index = Some(ctx.scene.max_active_z_index());
@@ -134,14 +152,14 @@ impl Element for MirrorSurface {
                 if !self.contains(*position, ctx) {
                     return false;
                 }
-                self.surface.borrow_mut().pressed = true;
+                self.surface.borrow_mut().begin_press();
                 ctx.dispatch_typed_action(IMirrorPanelAction::PointerDown {
                     position: self.local(*position),
                 });
                 true
             }
             Event::LeftMouseDragged { position, .. } => {
-                if !self.surface.borrow().pressed {
+                if !self.surface.borrow().is_pressed() {
                     return false;
                 }
                 ctx.dispatch_typed_action(IMirrorPanelAction::PointerDragged {
@@ -150,7 +168,7 @@ impl Element for MirrorSurface {
                 true
             }
             Event::LeftMouseUp { position, .. } => {
-                if !std::mem::take(&mut self.surface.borrow_mut().pressed) {
+                if !self.surface.borrow_mut().end_press() {
                     return false;
                 }
                 ctx.dispatch_typed_action(IMirrorPanelAction::PointerUp {

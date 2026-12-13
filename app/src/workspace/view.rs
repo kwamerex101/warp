@@ -2,6 +2,8 @@ pub(crate) mod agent_cli_launch_modal;
 #[cfg(target_os = "macos")]
 pub(crate) mod ai_stats;
 pub(crate) mod auto_handoff_sleep_modal;
+#[cfg(target_os = "macos")]
+pub(crate) mod browser;
 mod build_plan_migration_modal;
 pub(crate) mod chatgpt_plan_modal;
 pub(crate) mod cloud_agent_capacity_modal;
@@ -699,6 +701,7 @@ pub(crate) const TOGGLE_RIGHT_PANEL_BINDING_NAME: &str = "workspace:toggle_right
 pub(crate) const TOGGLE_IMIRROR_PANEL_BINDING_NAME: &str = "workspace:toggle_imirror_panel";
 pub(crate) const TOGGLE_AI_STATS_PANEL_BINDING_NAME: &str = "workspace:toggle_ai_stats_panel";
 pub(crate) const TOGGLE_LINEAR_PANEL_BINDING_NAME: &str = "workspace:toggle_linear_panel";
+pub(crate) const TOGGLE_BROWSER_PANEL_BINDING_NAME: &str = "workspace:toggle_browser_panel";
 pub(crate) const TOGGLE_SESSION_HISTORY_BINDING_NAME: &str = "workspace:toggle_session_history";
 pub(crate) const TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME: &str =
     "workspace:toggle_vertical_tabs_panel";
@@ -3966,6 +3969,7 @@ impl Workspace {
                 self.sync_panel_positions_from_config(ctx);
                 ctx.notify();
             }
+            TabSettingsChangedEvent::BrowserLastUrl { .. } => {}
         }
     }
 
@@ -6891,8 +6895,12 @@ impl Workspace {
                 self.open_lsp_logs(&log_path, ctx);
             }
             #[cfg(target_os = "macos")]
-            RightPanelEvent::IMirrorScreenshot(result) => {
-                self.send_imirror_screenshot_to_chat(result, ctx);
+            RightPanelEvent::ScreenshotForChat(result) => {
+                self.send_screenshot_to_chat(result, ctx);
+            }
+            #[cfg(target_os = "macos")]
+            RightPanelEvent::Toast(message) => {
+                self.show_panel_toast(DismissibleToast::default(message), ctx);
             }
             #[cfg(target_os = "macos")]
             RightPanelEvent::OpenDirectoryInNewTab(path) => {
@@ -10059,7 +10067,7 @@ impl Workspace {
                 .right_panel_view
                 .update(ctx, |view, ctx| view.capture_imirror_screenshot(ctx));
             if !started {
-                self.show_imirror_toast(
+                self.show_panel_toast(
                     DismissibleToast::error("Open the iMirror panel first".to_string()),
                     ctx,
                 );
@@ -10069,10 +10077,41 @@ impl Workspace {
         let _ = ctx;
     }
 
-    /// Puts the screenshot on the clipboard and pastes it into the tab's active session the way
+    /// Runs a browser command from the command palette. The panel owns the browser's toasts, so
+    /// it has to exist first.
+    fn run_browser_command(&mut self, action: &WorkspaceAction, ctx: &mut ViewContext<Self>) {
+        if !HeaderToolbarItemKind::is_browser_supported() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let command = match action {
+                WorkspaceAction::BrowserConnectAgents => browser::BrowserCommand::ConnectAgents,
+                WorkspaceAction::BrowserDisconnectAgents => {
+                    browser::BrowserCommand::DisconnectAgents
+                }
+                WorkspaceAction::BrowserStop => browser::BrowserCommand::Stop,
+                _ => return,
+            };
+            let started = self
+                .right_panel_view
+                .update(ctx, |view, ctx| view.run_browser_command(command, ctx));
+            if !started {
+                self.show_panel_toast(
+                    DismissibleToast::error("Open the Browser panel first".to_string()),
+                    ctx,
+                );
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (action, ctx);
+    }
+
+    /// Puts a screenshot from the iMirror or browser panel on the clipboard and pastes it into the
+    /// tab's active session the way
     /// Cmd+V would, then returns focus to that session so the user can type their prompt.
     #[cfg(target_os = "macos")]
-    fn send_imirror_screenshot_to_chat(
+    fn send_screenshot_to_chat(
         &mut self,
         result: Result<ImageData, String>,
         ctx: &mut ViewContext<Self>,
@@ -10080,7 +10119,7 @@ impl Workspace {
         let image = match result {
             Ok(image) => image,
             Err(message) => {
-                self.show_imirror_toast(DismissibleToast::error(message), ctx);
+                self.show_panel_toast(DismissibleToast::error(message), ctx);
                 return;
             }
         };
@@ -10103,7 +10142,7 @@ impl Workspace {
             });
             Some(target)
         });
-        self.show_imirror_toast(
+        self.show_panel_toast(
             DismissibleToast::default(imirror::screenshot_feedback(target).to_string()),
             ctx,
         );
@@ -10132,7 +10171,7 @@ impl Workspace {
         if !inserted {
             let id = text.trim().to_string();
             ctx.clipboard().write(ClipboardContent::plain_text(text));
-            self.show_imirror_toast(
+            self.show_panel_toast(
                 DismissibleToast::default(format!("Copied {id} to the clipboard")),
                 ctx,
             );
@@ -10140,7 +10179,7 @@ impl Workspace {
     }
 
     #[cfg(target_os = "macos")]
-    fn show_imirror_toast(
+    fn show_panel_toast(
         &mut self,
         toast: DismissibleToast<WorkspaceAction>,
         ctx: &mut ViewContext<Self>,
@@ -10150,13 +10189,14 @@ impl Workspace {
         });
     }
 
-    /// Shows `mode` (iMirror, AI stats or Linear) in the right panel, or closes the panel if it already
+    /// Shows `mode` (iMirror, AI stats, Linear or the browser) in the right panel, or closes the panel if it already
     /// shows `mode`.
     fn toggle_mode_panel(&mut self, mode: RightPanelMode, ctx: &mut ViewContext<Self>) {
         let is_supported = match mode {
             RightPanelMode::IMirror => HeaderToolbarItemKind::is_imirror_supported(),
             RightPanelMode::AiStats => HeaderToolbarItemKind::is_ai_stats_supported(),
             RightPanelMode::Linear => HeaderToolbarItemKind::is_linear_supported(),
+            RightPanelMode::Browser => HeaderToolbarItemKind::is_browser_supported(),
             RightPanelMode::CodeReview => false,
         };
         if !is_supported {
@@ -10184,7 +10224,10 @@ impl Workspace {
         }
         let closes_code_review = match previous_mode {
             RightPanelMode::CodeReview => true,
-            RightPanelMode::IMirror | RightPanelMode::AiStats | RightPanelMode::Linear => false,
+            RightPanelMode::IMirror
+            | RightPanelMode::AiStats
+            | RightPanelMode::Linear
+            | RightPanelMode::Browser => false,
         };
         self.right_panel_view.update(ctx, |view, ctx| {
             if closes_code_review {
@@ -21355,7 +21398,12 @@ impl Workspace {
         if installed {
             self.render_mode_panel_button(RightPanelMode::IMirror, icon, appearance, ctx)
         } else {
-            self.render_unavailable_panel_button(icon, "iMirror is not installed", appearance)
+            self.render_unavailable_panel_button(
+                icon,
+                "iMirror is not installed",
+                &self.mouse_states.imirror_icon,
+                appearance,
+            )
         }
     }
 
@@ -21364,6 +21412,7 @@ impl Workspace {
         &self,
         icon: Box<dyn Element>,
         reason: &str,
+        mouse_state: &MouseStateHandle,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
         let icon = ConstrainedBox::new(icon)
@@ -21378,7 +21427,7 @@ impl Workspace {
             ..Default::default()
         };
         let hoverable = Button::new(
-            self.mouse_states.imirror_icon.clone(),
+            mouse_state.clone(),
             styles,
             Some(styles),
             Some(styles),
@@ -21410,6 +21459,26 @@ impl Workspace {
         self.render_mode_panel_button(RightPanelMode::Linear, icon, appearance, ctx)
     }
 
+    fn render_browser_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        if browser::chrome::find_chrome().is_some() {
+            let icon = Icon::Globe
+                .to_warpui_icon(theme.sub_text_color(theme.background()))
+                .finish();
+            self.render_mode_panel_button(RightPanelMode::Browser, icon, appearance, ctx)
+        } else {
+            let icon = Icon::Globe
+                .to_warpui_icon(theme.disabled_text_color(theme.background()))
+                .finish();
+            self.render_unavailable_panel_button(
+                icon,
+                "Google Chrome is not installed",
+                &self.mouse_states.browser_icon,
+                appearance,
+            )
+        }
+    }
+
     /// A toolbar button that toggles `mode` in the right panel.
     fn render_mode_panel_button(
         &self,
@@ -21436,6 +21505,12 @@ impl Workspace {
                 TOGGLE_LINEAR_PANEL_BINDING_NAME,
                 &self.mouse_states.linear_icon,
                 WorkspaceAction::ToggleLinearPanel,
+            ),
+            RightPanelMode::Browser => (
+                "Browser",
+                TOGGLE_BROWSER_PANEL_BINDING_NAME,
+                &self.mouse_states.browser_icon,
+                WorkspaceAction::ToggleBrowserPanel,
             ),
             RightPanelMode::CodeReview => (
                 "Code review",
@@ -21977,6 +22052,7 @@ impl Workspace {
             HeaderToolbarItemKind::IMirror => self.render_imirror_button(appearance, ctx),
             HeaderToolbarItemKind::AiStats => self.render_ai_stats_button(appearance, ctx),
             HeaderToolbarItemKind::Linear => self.render_linear_button(appearance, ctx),
+            HeaderToolbarItemKind::Browser => self.render_browser_button(appearance, ctx),
             HeaderToolbarItemKind::SessionHistory => {
                 self.render_session_history_button(appearance, ctx)
             }
@@ -23617,12 +23693,13 @@ impl Workspace {
                 }
                 Some(ChildView::new(&self.right_panel_view).finish())
             }
-            // iMirror, AI stats and Linear share the right panel, rendered in the code review slot.
+            // iMirror, AI stats, Linear and the browser share the right panel, rendered in the code review slot.
             HeaderToolbarItemKind::AgentManagement
             | HeaderToolbarItemKind::NotificationsMailbox
             | HeaderToolbarItemKind::IMirror
             | HeaderToolbarItemKind::AiStats
             | HeaderToolbarItemKind::Linear
+            | HeaderToolbarItemKind::Browser
             | HeaderToolbarItemKind::SessionHistory => None,
         }
     }
@@ -25476,6 +25553,10 @@ impl TypedActionView for Workspace {
             ToggleIMirrorPanel => self.toggle_mode_panel(RightPanelMode::IMirror, ctx),
             ToggleAiStatsPanel => self.toggle_mode_panel(RightPanelMode::AiStats, ctx),
             ToggleLinearPanel => self.toggle_mode_panel(RightPanelMode::Linear, ctx),
+            ToggleBrowserPanel => self.toggle_mode_panel(RightPanelMode::Browser, ctx),
+            BrowserConnectAgents | BrowserDisconnectAgents | BrowserStop => {
+                self.run_browser_command(action, ctx);
+            }
             ToggleSessionHistory => {
                 let opening = !self.current_workspace_state.is_session_history_open;
                 self.set_session_history_open(opening, ctx);
