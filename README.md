@@ -24,6 +24,7 @@ Everything specific to WarpOss sits behind the `local_only_no_account` cargo fea
 - **Agent switcher with handoff.** Switch the same terminal between Claude Code and Codex, for example when one provider is down or rate limited.
 - **Remote control chip.** For Claude it sends `/remote-control` to the current session. For Codex it shows and toggles the account-wide `codex remote-control` service.
 - **Session history.** Every Claude Code and Codex session on the Mac, in one place.
+- **Browser panel.** A Chrome page in the side panel that you and your agents share: connect Claude Code and Codex once, then watch them open, click through and reload your app while you can take over at any time. Needs Google Chrome.
 - **Linear panel.** Your assigned Linear issues, inside the terminal.
 - **AI stats panel.** Usage stats read from your local agent logs.
 - **iMirror panel.** A live iPhone mirror from the separate iMirror macOS app, with a screenshot-to-chat button.
@@ -41,8 +42,8 @@ WarpOss does not proxy your prompts through a Warp account. It starts the `claud
 
 ## Install
 
-1. Download `WarpOss-<version>-macos-arm64.zip` from the [Releases](https://github.com/kwamerex101/warp/releases) page (tags look like `v0.2026.12.13-warposs`).
-2. Unzip it and move `WarpOss.app` to `/Applications`.
+1. Download `WarpOss-<version>-macos-arm64.dmg` (or the `.zip`) from the [Releases](https://github.com/kwamerex101/warp/releases) page (tags look like `v0.2026.12.13-warposs`).
+2. Open the DMG and drag `WarpOss.app` onto the Applications shortcut (or unzip the `.zip` and move `WarpOss.app` to `/Applications`).
 3. Open it. The app is self-signed and not notarized by Apple, so the first launch shows a Gatekeeper warning. Right-click the app and choose **Open**, or go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
 **Requirements:**
