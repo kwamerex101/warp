@@ -1,22 +1,22 @@
 <p align="center">
-  <img width="960" alt="WarpOss: an unofficial, no-account build of the open-source Warp terminal that uses your local Claude Code and Codex CLIs" src=".github/assets/warposs-hero.svg" />
+  <img width="960" alt="Lazy Terminal: an unofficial, no-account build of the open-source Warp terminal that uses your local Claude Code and Codex CLIs" src=".github/assets/lazy-terminal-hero.svg" />
 </p>
 
 > [!IMPORTANT]
-> **WarpOss is an unofficial, personal fork.** It is not made, endorsed or supported by Warp. It is built from the open-source [warpdotdev/warp](https://github.com/warpdotdev/warp) repository, and all credit for the terminal itself goes to the upstream project and its contributors. For the official product, see [warp.dev](https://www.warp.dev) and the [Warp docs](https://docs.warp.dev).
+> **Lazy Terminal is an unofficial, personal fork.** It is not made, endorsed or supported by Warp. It is built from the open-source [warpdotdev/warp](https://github.com/warpdotdev/warp) repository, and all credit for the terminal itself goes to the upstream project and its contributors. For the official product, see [warp.dev](https://www.warp.dev) and the [Warp docs](https://docs.warp.dev).
 
 ## What this is
 
-WarpOss runs the open-source Warp terminal without a Warp account. Instead of Warp's hosted AI, it drives the `claude` (Claude Code) and `codex` (Codex) command line tools that you already have installed and logged in on your Mac.
+Lazy Terminal runs the open-source Warp terminal without a Warp account. Instead of Warp's hosted AI, it drives the `claude` (Claude Code) and `codex` (Codex) command line tools that you already have installed and logged in on your Mac.
 
-Everything specific to WarpOss sits behind the `local_only_no_account` cargo feature (the `LocalOnlyNoAccount` feature flag), so the rest of the codebase stays close to upstream.
+Everything specific to Lazy Terminal sits behind the `local_only_no_account` cargo feature (the `LocalOnlyNoAccount` feature flag), so the rest of the codebase stays close to upstream.
 
 **Platform:** macOS on Apple Silicon only.
 
 ## Features
 
 <p align="center">
-  <img width="960" alt="Overview of WarpOss features: local agents, agent switcher, session history, Linear panel, AI stats and iMirror, tab activity" src=".github/assets/warposs-features.svg" />
+  <img width="960" alt="Overview of Lazy Terminal features: local agents, agent switcher, session history, Linear panel, AI stats and iMirror, tab activity" src=".github/assets/lazy-terminal-features.svg" />
 </p>
 
 - **No sign-in.** Warp's cloud features that need an account are off.
@@ -35,16 +35,18 @@ Everything specific to WarpOss sits behind the `local_only_no_account` cargo fea
 ## How the local agents work
 
 <p align="center">
-  <img width="960" alt="Diagram: WarpOss runs your locally installed claude and codex CLIs, with a switcher between them and no Warp account" src=".github/assets/warposs-agents.svg" />
+  <img width="960" alt="Diagram: Lazy Terminal runs your locally installed claude and codex CLIs, with a switcher between them and no Warp account" src=".github/assets/lazy-terminal-agents.svg" />
 </p>
 
-WarpOss does not proxy your prompts through a Warp account. It starts the `claude` or `codex` binary found on your `PATH` and uses that tool's own login, so both CLIs need to be installed and signed in before you use them here.
+Lazy Terminal does not proxy your prompts through a Warp account. It starts the `claude` or `codex` binary found on your `PATH` and uses that tool's own login, so both CLIs need to be installed and signed in before you use them here.
 
 ## Install
 
-1. Download `WarpOss-<version>-macos-arm64.dmg` (or the `.zip`) from the [Releases](https://github.com/kwamerex101/warp/releases) page (tags look like `v0.2026.12.13-warposs`).
-2. Open the DMG and drag `WarpOss.app` onto the Applications shortcut (or unzip the `.zip` and move `WarpOss.app` to `/Applications`).
+1. Download `LazyTerminal-<version>-macos-arm64.dmg` (or the `.zip`) from the [Releases](https://github.com/kwamerex101/warp/releases) page (tags look like `v0.2026.12.13.2-lazyterminal`).
+2. Open the DMG and drag `LazyTerminal.app` onto the Applications shortcut (or unzip the `.zip` and move `LazyTerminal.app` to `/Applications`).
 3. Open it. The app is self-signed and not notarized by Apple, so the first launch shows a Gatekeeper warning. Right-click the app and choose **Open**, or go to **System Settings > Privacy & Security** and click **Open Anyway**.
+
+On first launch, settings and data from an earlier WarpOss install (`~/.warp-oss` and its Application Support folder) are copied over. The old folders are left in place.
 
 **Requirements:**
 
@@ -58,7 +60,7 @@ WarpOss does not proxy your prompts through a Warp account. It starts the `claud
 ./script/bundle --channel oss --selfsign --arch aarch64 --features local_only_no_account
 ```
 
-The app is written to `target/aarch64-apple-darwin/release-lto/bundle/osx/WarpOss.app`.
+The app is written to `target/aarch64-apple-darwin/release-lto/bundle/osx/LazyTerminal.app`.
 
 For development, pass the feature through the run script:
 
@@ -97,11 +99,11 @@ Horizontal and vertical tabs show a spinner while an agent or a long-running com
 
 ## Credits and license
 
-WarpOss is a fork of [warpdotdev/warp](https://github.com/warpdotdev/warp). The terminal, the WarpUI framework and the original code are the work of the Warp team and contributors; their copyright notices are kept as they are.
+Lazy Terminal is a fork of [warpdotdev/warp](https://github.com/warpdotdev/warp). The terminal, the WarpUI framework and the original code are the work of the Warp team and contributors; their copyright notices are kept as they are.
 
 Licensing follows upstream:
 
 - The UI framework (the `warpui_core` and `warpui` crates) is under the [MIT license](LICENSE-MIT).
-- The rest of the code, including the WarpOss changes, is under the [AGPL v3](LICENSE-AGPL).
+- The rest of the code, including the Lazy Terminal changes, is under the [AGPL v3](LICENSE-AGPL).
 
-Warp's name and logo belong to Warp and are not used as WarpOss branding.
+Warp's name and logo belong to Warp and are not used as Lazy Terminal branding.

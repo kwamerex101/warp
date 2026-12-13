@@ -367,7 +367,7 @@ impl<A: Action + Clone> Renderer<'_, A> {
         let content = if notice.session_open {
             self.spread(
                 self.body(
-                    "Restart WarpOss so open agent sessions use the new version".to_owned(),
+                    "Restart Lazy Terminal so open agent sessions use the new version".to_owned(),
                     theme.active_ui_text_color().into_solid(),
                 ),
                 self.button(

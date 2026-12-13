@@ -154,7 +154,7 @@ impl<'a> Session<'a> {
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": { "name": "WarpOss", "version": version },
+                    "clientInfo": { "name": "Lazy Terminal", "version": version },
                 }),
             )
             .await?;

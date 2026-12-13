@@ -32,7 +32,7 @@ const REGISTER_URL: &str = "https://mcp.linear.app/register";
 /// The protected resource the tokens are for (RFC 8707).
 pub const RESOURCE: &str = "https://mcp.linear.app/mcp";
 const SCOPE: &str = "read";
-const CLIENT_NAME: &str = "WarpOss";
+const CLIENT_NAME: &str = "Lazy Terminal";
 
 /// How long the loopback listener waits for the browser.
 pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);

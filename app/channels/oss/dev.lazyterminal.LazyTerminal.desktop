@@ -4,15 +4,15 @@ Version=1.0
 
 Type=Application
 
-Name=WarpOss
+Name=Lazy Terminal
 GenericName=TerminalEmulator
 
 Exec=warp-terminal-oss %U
-StartupWMClass=dev.warp.WarpOss
+StartupWMClass=dev.lazyterminal.LazyTerminal
 
 Keywords=shell;prompt;command;commandline;cmd;
 
-Icon=dev.warp.WarpOss
+Icon=dev.lazyterminal.LazyTerminal
 
 Categories=System;TerminalEmulator;
 

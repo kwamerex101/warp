@@ -718,7 +718,7 @@ impl SettingsWidget for InstalledAgentsWidget {
                 ToggleState::Enabled,
                 appearance,
             ),
-            Some("The local CLIs WarpOss runs agent conversations on."),
+            Some("The local CLIs Lazy Terminal runs agent conversations on."),
             render_installed_agents(
                 CliAgentVersionsModel::as_ref(app),
                 &self.mouse_states,

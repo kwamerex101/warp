@@ -28,7 +28,7 @@ const CHATGPT_BUNDLE_ID: &str = "com.openai.codex";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Component {
     Claude,
-    /// The ACP adapter WarpOss runs Claude Code through.
+    /// The ACP adapter Lazy Terminal runs Claude Code through.
     ClaudeAdapter,
     Codex,
 }
