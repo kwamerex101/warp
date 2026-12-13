@@ -428,9 +428,11 @@ elif [[ $RELEASE_CHANNEL = "stable" ]]; then
     # Enable heap usage tracking & profiling using jemalloc through pprof.
     FEATURES="$FEATURES,jemalloc_pprof,heap_usage_tracking"
 elif [[ $RELEASE_CHANNEL = "oss" ]]; then
-    WARP_BIN="warp-oss"
-    BUNDLE_ID="dev.warp.WarpOss"
-    WARP_APP_NAME="WarpOss"
+    WARP_BIN="lazy-terminal"
+    BUNDLE_ID="dev.lazyterminal.LazyTerminal"
+    WARP_APP_NAME="LazyTerminal"
+    # The .app file name has no space; the name users see does.
+    WARP_DISPLAY_NAME="Lazy Terminal"
     WARP_SCHEME_NAME="warposs"
     # The OSS channel does not ship Sentry, so drop the cocoa_sentry feature
     # (which would otherwise pull in the Sentry framework dependency).
@@ -583,6 +585,11 @@ if [[ "$ARTIFACT" == "app" ]]; then
   export WARP_PLIST_PATH="$BUNDLE_DIR/$WARP_APP_NAME.app/Contents/Info.plist"
   ./script/update_plist
 
+  if [[ -n "${WARP_DISPLAY_NAME:-}" ]]; then
+    plutil -replace CFBundleName -string "$WARP_DISPLAY_NAME" "$WARP_PLIST_PATH"
+    plutil -replace CFBundleDisplayName -string "$WARP_DISPLAY_NAME" "$WARP_PLIST_PATH"
+  fi
+
   if [[ $REGISTER_SERVICES = true ]]; then
     plutil -insert NSServices -xml "
     <array>
@@ -590,7 +597,7 @@ if [[ "$ARTIFACT" == "app" ]]; then
         <key>NSMenuItem</key>
         <dict>
           <key>default</key>
-          <string>New $WARP_APP_NAME Tab Here</string>
+          <string>New ${WARP_DISPLAY_NAME:-$WARP_APP_NAME} Tab Here</string>
         </dict>
         <key>NSMessage</key>
         <string>openTab</string>
@@ -609,7 +616,7 @@ if [[ "$ARTIFACT" == "app" ]]; then
         <key>NSMenuItem</key>
         <dict>
           <key>default</key>
-          <string>New $WARP_APP_NAME Window Here</string>
+          <string>New ${WARP_DISPLAY_NAME:-$WARP_APP_NAME} Window Here</string>
         </dict>
         <key>NSMessage</key>
         <string>openWindow</string>
@@ -722,7 +729,7 @@ if [[ "$ARTIFACT" == "app" ]]; then
   if [[ $RELEASE_CHANNEL = "stable" ]]; then
     CLI_SCRIPT_PATH="$BUNDLED_RESOURCES_DIR/bin/oz"
   elif [[ $RELEASE_CHANNEL = "oss" ]]; then
-    CLI_SCRIPT_PATH="$BUNDLED_RESOURCES_DIR/bin/warp-oss"
+    CLI_SCRIPT_PATH="$BUNDLED_RESOURCES_DIR/bin/lazy-terminal"
   else
     CLI_SCRIPT_PATH="$BUNDLED_RESOURCES_DIR/bin/oz-$RELEASE_CHANNEL"
   fi

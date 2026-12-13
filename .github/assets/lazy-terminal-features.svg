@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" role="img" aria-labelledby="t d">
-  <title id="t">WarpOss feature overview</title>
+  <title id="t">Lazy Terminal feature overview</title>
   <desc id="d">Six feature cards: local agents, agent switcher, session history, Linear panel, AI stats and iMirror, tab activity indicator.</desc>
   <rect width="960" height="420" rx="16" fill="#0f1419"/>
   <rect x="0.5" y="0.5" width="959" height="419" rx="15.5" fill="none" stroke="#2a323c"/>

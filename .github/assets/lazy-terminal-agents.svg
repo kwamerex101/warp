@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="t d">
-  <title id="t">How WarpOss uses local agents</title>
-  <desc id="d">WarpOss runs your locally installed claude and codex CLIs in CLI agent mode. A switcher moves one terminal between them with a handoff note. No Warp account is involved.</desc>
+  <title id="t">How Lazy Terminal uses local agents</title>
+  <desc id="d">Lazy Terminal runs your locally installed claude and codex CLIs in CLI agent mode. A switcher moves one terminal between them with a handoff note. No Warp account is involved.</desc>
   <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8aa0b4"/></marker></defs>
   <rect width="960" height="360" rx="16" fill="#0f1419"/>
   <rect x="0.5" y="0.5" width="959" height="359" rx="15.5" fill="none" stroke="#2a323c"/>
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#e6edf3">
     <rect x="40" y="90" width="300" height="180" rx="12" fill="#161d25" stroke="#3a4756"/>
-    <text x="64" y="126" font-size="20" font-weight="700">WarpOss</text>
+    <text x="64" y="126" font-size="20" font-weight="700">Lazy Terminal</text>
     <text x="64" y="158" font-size="14" fill="#9aa7b4">terminal + CLI agent mode</text>
     <text x="64" y="184" font-size="14" fill="#9aa7b4">agent footer, Rich Input</text>
     <text x="64" y="210" font-size="14" fill="#9aa7b4">model + effort pickers</text>

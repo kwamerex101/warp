@@ -127,6 +127,8 @@ pub mod input_suggestions;
 pub mod integration_testing;
 pub mod keyboard;
 pub mod launch_configs;
+#[cfg(target_os = "macos")]
+mod lazy_terminal_migration;
 pub mod pane_group;
 pub mod resource_center;
 pub mod root_view;
@@ -1240,6 +1242,12 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
     #[cfg(windows)]
     command::windows::init();
 
+    // Must run before anything creates the new config, state or preferences locations.
+    #[cfg(target_os = "macos")]
+    if FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+        lazy_terminal_migration::migrate_legacy_data_if_needed();
+    }
+
     // Establish the settings surface (GUI vs TUI) before initializing
     // preferences so the settings infra selects the right file name and
     // cloud-sync behavior for this launch mode.
@@ -1554,6 +1562,20 @@ fn authenticate_user_after_iap_access(
     iap_manager.update(ctx, |manager, ctx| manager.ensure_access(ctx));
 }
 
+/// Keychain items created before the Lazy Terminal rename live under this service name, so the
+/// OSS channel keeps using it to leave stored tokens readable.
+const LEGACY_OSS_SECURE_STORAGE_DOMAIN: &str = "dev.warp.WarpOss";
+
+fn secure_storage_data_domain() -> String {
+    if ChannelState::channel() != warp_core::channel::Channel::Oss {
+        return ChannelState::data_domain();
+    }
+    match ChannelState::data_profile() {
+        Some(profile) => format!("{LEGACY_OSS_SECURE_STORAGE_DOMAIN}-{profile}"),
+        None => LEGACY_OSS_SECURE_STORAGE_DOMAIN.to_owned(),
+    }
+}
+
 #[::tracing::instrument(skip_all, fields(tags.cloud_agent = true))]
 pub(crate) fn initialize_app(
     launch_mode: &LaunchMode,
@@ -1565,7 +1587,7 @@ pub(crate) fn initialize_app(
     // WARNING: Errors that happen here before crash_reporting::init will not be collected in
     // Sentry. Only the dependencies of crash_reporting should be initialized here. Avoid adding
     // any other stuff here, as failures will be silent. Push them to pre_sentry_errors instead.
-    let data_domain = ChannelState::data_domain();
+    let data_domain = secure_storage_data_domain();
     let secure_storage_service_name = launch_mode.secure_storage_service_name(&data_domain);
 
     // Daemon auth arrives through the client handshake, so avoid platform keychains that may

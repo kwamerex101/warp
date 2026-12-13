@@ -195,7 +195,7 @@ fn oauth_errors_are_classified_by_code() {
 #[test]
 fn registration_request_is_a_public_loopback_client() {
     let request = registration_request();
-    assert_eq!(request["client_name"], "WarpOss");
+    assert_eq!(request["client_name"], "Lazy Terminal");
     assert_eq!(request["token_endpoint_auth_method"], "none");
     assert_eq!(
         request["grant_types"],
