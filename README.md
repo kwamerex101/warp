@@ -21,7 +21,7 @@ Everything specific to Lazy Terminal sits behind the `local_only_no_account` car
 
 - **No sign-in.** Warp's cloud features that need an account are off.
 - **Local agents.** Claude Code and Codex run in Warp's CLI agent mode, with the agent footer, Rich Input, per-agent model and effort pickers, and a Quick AI helper (a small, fast model) for quick questions.
-- **Agent switcher with handoff.** Switch the same terminal between Claude Code and Codex, for example when one provider is down or rate limited.
+- **Agent switcher with handoff.** Switch the same terminal between Claude Code, Codex and any other installed CLI agent (Gemini, Antigravity, Grok, OpenCode, Cursor and more), for example when one provider is down or rate limited.
 - **Remote control chip.** For Claude it sends `/remote-control` to the current session. For Codex it shows and toggles the account-wide `codex remote-control` service.
 - **Session history.** Every Claude Code and Codex session on the Mac, in one place.
 - **Browser panel.** A Chrome page in the side panel that you and your agents share: connect Claude Code and Codex once, then watch them open, click through and reload your app while you can take over at any time. Needs Google Chrome.
@@ -74,7 +74,7 @@ General build and contribution notes for the underlying codebase are in [CONTRIB
 
 ### Agent switcher
 
-Click the agent icon in the CLI agent footer, or run **Switch agent: Claude Code / Codex** from the Command Palette. The outgoing session exits and a handoff note is written. The other agent starts and Rich Input is prefilled. Switching back resumes the original session with a catch-up of what happened in between.
+Click the agent icon in the CLI agent footer and pick any installed agent, or run **Switch CLI agent** from the Command Palette (Claude Code to Codex, anything else to Claude Code). The outgoing session exits and a handoff note is written. The new agent starts and Rich Input is prefilled. Switching back resumes the original session with a catch-up of what happened in between, for agents whose resume flag and transcript format WarpOss knows (Claude Code and Codex today; Antigravity and Cursor resume only).
 
 ### Session history
 

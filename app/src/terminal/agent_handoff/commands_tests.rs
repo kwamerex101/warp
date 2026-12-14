@@ -4,8 +4,9 @@ use super::*;
 
 #[test]
 fn exit_commands() {
-    assert_eq!(exit_command(HandoffAgent::Claude), "/exit");
-    assert_eq!(exit_command(HandoffAgent::Codex), "/quit");
+    assert_eq!(exit_command(HandoffAgent::Claude), Some("/exit"));
+    assert_eq!(exit_command(HandoffAgent::Codex), Some("/quit"));
+    assert_eq!(exit_command(HandoffAgent::Antigravity), None);
 }
 
 #[test]
@@ -21,6 +22,32 @@ fn fresh_and_resume_launch_commands() {
         launch_command(HandoffAgent::Codex, Some(id)),
         format!("codex resume {id}")
     );
+}
+
+#[test]
+fn other_agents_launch_by_program_and_resume_only_where_known() {
+    let id = "abc123";
+    assert_eq!(launch_command(HandoffAgent::Antigravity, None), "agy");
+    assert_eq!(
+        launch_command(HandoffAgent::Antigravity, Some(id)),
+        "agy --resume abc123"
+    );
+    assert_eq!(
+        launch_command(HandoffAgent::Cursor, Some(id)),
+        "cursor-agent --resume abc123"
+    );
+    assert_eq!(launch_command(HandoffAgent::Gemini, Some(id)), "gemini");
+    assert_eq!(launch_command(HandoffAgent::OpenCode, Some(id)), "opencode");
+    assert_eq!(launch_command(HandoffAgent::Kiro, None), "kiro-cli");
+}
+
+#[test]
+fn every_handoff_agent_round_trips_through_cli_agent() {
+    for agent in HandoffAgent::ALL {
+        assert_eq!(HandoffAgent::from_cli_agent(agent.cli_agent()), Some(agent));
+        assert!(agent.cli_agent().icon().is_some(), "{agent:?} has no icon");
+        assert!(!agent.program().is_empty());
+    }
 }
 
 #[test]

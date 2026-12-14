@@ -188,6 +188,21 @@ fn visit_line(agent: HandoffAgent, line: &str, since: Option<DateTime<Utc>>) -> 
     Visit::Entries(match agent {
         HandoffAgent::Claude => claude_entries(&value),
         HandoffAgent::Codex => codex_entries(&value),
+        // No transcript format is known for these yet; their handoff carries git state only.
+        HandoffAgent::Gemini
+        | HandoffAgent::Antigravity
+        | HandoffAgent::Grok
+        | HandoffAgent::OpenCode
+        | HandoffAgent::Copilot
+        | HandoffAgent::Cursor
+        | HandoffAgent::Amp
+        | HandoffAgent::Droid
+        | HandoffAgent::Goose
+        | HandoffAgent::Kiro
+        | HandoffAgent::Auggie
+        | HandoffAgent::Pi
+        | HandoffAgent::OhMyPi
+        | HandoffAgent::Muse => Vec::new(),
     })
 }
 

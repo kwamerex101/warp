@@ -1,5 +1,5 @@
 //! The clickable agent icon at the left of the CLI agent footer (WarpOss): a menu to switch
-//! the pane between Claude Code and Codex, and the switch's progress.
+//! the pane to another installed CLI agent, and the switch's progress.
 
 use std::sync::Arc;
 
@@ -160,6 +160,11 @@ impl AgentSwitcher {
         let handoff_model = AgentHandoffModel::as_ref(ctx);
         let items: Vec<MenuItem<AgentSwitcherAction>> = HandoffAgent::ALL
             .into_iter()
+            .filter(|&agent| {
+                agent.is_always_listed()
+                    || current == Some(agent)
+                    || handoff_model.is_installed(agent) == Some(true)
+            })
             .map(|agent| {
                 let installed = handoff_model.is_installed(agent) != Some(false);
                 let mut fields = MenuItemFields::new(agent.display_name())

@@ -1,6 +1,6 @@
-//! Switching a pane's CLI agent between Claude Code and Codex, carrying the work over in a
-//! handoff file (WarpOss, `FeatureFlag::LocalOnlyNoAccount`, macOS). See
-//! `specs/agent-handoff.md`.
+//! Switching a pane's CLI agent between the installed agents (Claude Code, Codex, Gemini and
+//! more), carrying the work over in a handoff file (WarpOss, `FeatureFlag::LocalOnlyNoAccount`,
+//! macOS). See `specs/agent-handoff.md`.
 
 pub mod commands;
 pub mod document;
@@ -34,38 +34,67 @@ pub fn is_enabled() -> bool {
     cfg!(target_os = "macos") && FeatureFlag::LocalOnlyNoAccount.is_enabled()
 }
 
-/// An agent a pane can switch between.
+/// An agent a pane can switch between. Agents without a brand icon are left out, since the
+/// switcher is opened from that icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HandoffAgent {
     Claude,
     Codex,
+    Gemini,
+    Antigravity,
+    Grok,
+    OpenCode,
+    Copilot,
+    Cursor,
+    Amp,
+    Droid,
+    Goose,
+    Kiro,
+    Auggie,
+    Pi,
+    OhMyPi,
+    Muse,
 }
 
 impl HandoffAgent {
-    pub const ALL: [HandoffAgent; 2] = [HandoffAgent::Claude, HandoffAgent::Codex];
+    pub const ALL: [HandoffAgent; 16] = [
+        HandoffAgent::Claude,
+        HandoffAgent::Codex,
+        HandoffAgent::Gemini,
+        HandoffAgent::Antigravity,
+        HandoffAgent::Grok,
+        HandoffAgent::OpenCode,
+        HandoffAgent::Copilot,
+        HandoffAgent::Cursor,
+        HandoffAgent::Amp,
+        HandoffAgent::Droid,
+        HandoffAgent::Goose,
+        HandoffAgent::Kiro,
+        HandoffAgent::Auggie,
+        HandoffAgent::Pi,
+        HandoffAgent::OhMyPi,
+        HandoffAgent::Muse,
+    ];
 
     pub fn from_cli_agent(agent: CLIAgent) -> Option<Self> {
         match agent {
             CLIAgent::Claude => Some(HandoffAgent::Claude),
             CLIAgent::Codex => Some(HandoffAgent::Codex),
-            CLIAgent::Gemini
-            | CLIAgent::Amp
-            | CLIAgent::Droid
-            | CLIAgent::OpenCode
-            | CLIAgent::Copilot
-            | CLIAgent::Pi
-            | CLIAgent::OhMyPi
-            | CLIAgent::Auggie
-            | CLIAgent::CursorCli
-            | CLIAgent::Goose
-            | CLIAgent::Hermes
-            | CLIAgent::Vibe
-            | CLIAgent::Antigravity
-            | CLIAgent::Grok
-            | CLIAgent::Kiro
-            | CLIAgent::Muse
-            | CLIAgent::WarpTui
-            | CLIAgent::Unknown => None,
+            CLIAgent::Gemini => Some(HandoffAgent::Gemini),
+            CLIAgent::Antigravity => Some(HandoffAgent::Antigravity),
+            CLIAgent::Grok => Some(HandoffAgent::Grok),
+            CLIAgent::OpenCode => Some(HandoffAgent::OpenCode),
+            CLIAgent::Copilot => Some(HandoffAgent::Copilot),
+            CLIAgent::CursorCli => Some(HandoffAgent::Cursor),
+            CLIAgent::Amp => Some(HandoffAgent::Amp),
+            CLIAgent::Droid => Some(HandoffAgent::Droid),
+            CLIAgent::Goose => Some(HandoffAgent::Goose),
+            CLIAgent::Kiro => Some(HandoffAgent::Kiro),
+            CLIAgent::Auggie => Some(HandoffAgent::Auggie),
+            CLIAgent::Pi => Some(HandoffAgent::Pi),
+            CLIAgent::OhMyPi => Some(HandoffAgent::OhMyPi),
+            CLIAgent::Muse => Some(HandoffAgent::Muse),
+            CLIAgent::Hermes | CLIAgent::Vibe | CLIAgent::WarpTui | CLIAgent::Unknown => None,
         }
     }
 
@@ -73,28 +102,74 @@ impl HandoffAgent {
         match self {
             HandoffAgent::Claude => CLIAgent::Claude,
             HandoffAgent::Codex => CLIAgent::Codex,
+            HandoffAgent::Gemini => CLIAgent::Gemini,
+            HandoffAgent::Antigravity => CLIAgent::Antigravity,
+            HandoffAgent::Grok => CLIAgent::Grok,
+            HandoffAgent::OpenCode => CLIAgent::OpenCode,
+            HandoffAgent::Copilot => CLIAgent::Copilot,
+            HandoffAgent::Cursor => CLIAgent::CursorCli,
+            HandoffAgent::Amp => CLIAgent::Amp,
+            HandoffAgent::Droid => CLIAgent::Droid,
+            HandoffAgent::Goose => CLIAgent::Goose,
+            HandoffAgent::Kiro => CLIAgent::Kiro,
+            HandoffAgent::Auggie => CLIAgent::Auggie,
+            HandoffAgent::Pi => CLIAgent::Pi,
+            HandoffAgent::OhMyPi => CLIAgent::OhMyPi,
+            HandoffAgent::Muse => CLIAgent::Muse,
         }
     }
 
     pub fn display_name(self) -> &'static str {
-        match self {
-            HandoffAgent::Claude => "Claude Code",
-            HandoffAgent::Codex => "Codex",
-        }
+        self.cli_agent().display_name()
     }
 
     /// The executable, also used in handoff file names.
     pub fn program(self) -> &'static str {
         match self {
-            HandoffAgent::Claude => "claude",
-            HandoffAgent::Codex => "codex",
+            // `agent` is Cursor's newer alias; `cursor-agent` is on every install.
+            HandoffAgent::Cursor => "cursor-agent",
+            HandoffAgent::Claude
+            | HandoffAgent::Codex
+            | HandoffAgent::Gemini
+            | HandoffAgent::Antigravity
+            | HandoffAgent::Grok
+            | HandoffAgent::OpenCode
+            | HandoffAgent::Copilot
+            | HandoffAgent::Amp
+            | HandoffAgent::Droid
+            | HandoffAgent::Goose
+            | HandoffAgent::Kiro
+            | HandoffAgent::Auggie
+            | HandoffAgent::Pi
+            | HandoffAgent::OhMyPi
+            | HandoffAgent::Muse => self.cli_agent().command_prefix(),
         }
     }
 
-    pub fn other(self) -> Self {
+    /// Whether the switcher lists this agent even when it isn't installed.
+    pub fn is_always_listed(self) -> bool {
+        matches!(self, HandoffAgent::Claude | HandoffAgent::Codex)
+    }
+
+    /// The target of the Command Palette's switch: Codex from Claude Code, otherwise Claude Code.
+    pub fn default_switch_target(self) -> Self {
         match self {
             HandoffAgent::Claude => HandoffAgent::Codex,
-            HandoffAgent::Codex => HandoffAgent::Claude,
+            HandoffAgent::Codex
+            | HandoffAgent::Gemini
+            | HandoffAgent::Antigravity
+            | HandoffAgent::Grok
+            | HandoffAgent::OpenCode
+            | HandoffAgent::Copilot
+            | HandoffAgent::Cursor
+            | HandoffAgent::Amp
+            | HandoffAgent::Droid
+            | HandoffAgent::Goose
+            | HandoffAgent::Kiro
+            | HandoffAgent::Auggie
+            | HandoffAgent::Pi
+            | HandoffAgent::OhMyPi
+            | HandoffAgent::Muse => HandoffAgent::Claude,
         }
     }
 }
@@ -276,12 +351,8 @@ impl AgentHandoffModel {
 
 #[cfg(target_os = "macos")]
 fn is_installed(agent: HandoffAgent, interactive_path: Option<String>) -> bool {
-    use crate::settings_view::cli_agent_versions::{Component, is_installed};
-    let component = match agent {
-        HandoffAgent::Claude => Component::Claude,
-        HandoffAgent::Codex => Component::Codex,
-    };
-    is_installed(component, interactive_path)
+    crate::settings_view::cli_agent_versions::resolve_program(agent.program(), interactive_path)
+        .is_some()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -395,6 +466,20 @@ fn locate_transcript(request: &PrepareRequest) -> (Option<String>, Option<PathBu
                 None => (request.session_id.clone(), None),
             }
         }
+        HandoffAgent::Gemini
+        | HandoffAgent::Antigravity
+        | HandoffAgent::Grok
+        | HandoffAgent::OpenCode
+        | HandoffAgent::Copilot
+        | HandoffAgent::Cursor
+        | HandoffAgent::Amp
+        | HandoffAgent::Droid
+        | HandoffAgent::Goose
+        | HandoffAgent::Kiro
+        | HandoffAgent::Auggie
+        | HandoffAgent::Pi
+        | HandoffAgent::OhMyPi
+        | HandoffAgent::Muse => (request.session_id.clone(), None),
     }
 }
 

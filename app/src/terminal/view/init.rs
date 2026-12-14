@@ -328,7 +328,7 @@ pub fn init(app: &mut AppContext) {
         ),
         EditableBinding::new(
             "terminal:switch_cli_agent",
-            "Switch agent: Claude Code / Codex",
+            "Switch CLI agent",
             TerminalAction::SwitchCLIAgent,
         )
         .with_context_predicate(

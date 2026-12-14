@@ -68,13 +68,12 @@ impl TerminalView {
         }
     }
 
-    /// The agent to switch to from the Command Palette: the other of Claude Code and Codex.
     pub(super) fn switch_to_other_cli_agent(&mut self, ctx: &mut ViewContext<Self>) {
         let current = CLIAgentSessionsModel::as_ref(ctx)
             .session(self.view_id)
             .and_then(|session| HandoffAgent::from_cli_agent(session.agent));
         if let Some(current) = current {
-            self.start_agent_switch(current.other(), ctx);
+            self.start_agent_switch(current.default_switch_target(), ctx);
         }
     }
 
@@ -195,17 +194,15 @@ impl TerminalView {
                     },
                 );
             }
-            SwitchEffect::SendExitCommand(agent) => {
+            SwitchEffect::SendExitCommand(command) => {
                 self.close_cli_agent_rich_input(CLIAgentRichInputCloseReason::Other, ctx);
-                self.write_user_bytes_to_pty(
-                    commands::exit_command(agent).as_bytes().to_vec(),
-                    ctx,
-                );
+                self.write_user_bytes_to_pty(command.as_bytes().to_vec(), ctx);
                 ctx.spawn(Timer::after(EXIT_ENTER_DELAY), |me, _, ctx| {
                     me.write_user_bytes_to_pty(b"\r".to_vec(), ctx);
                 });
             }
             SwitchEffect::SendCtrlC => {
+                self.close_cli_agent_rich_input(CLIAgentRichInputCloseReason::Other, ctx);
                 self.write_user_bytes_to_pty(vec![CTRL_C], ctx);
                 ctx.spawn(Timer::after(CTRL_C_GAP), |me, _, ctx| {
                     me.write_user_bytes_to_pty(vec![CTRL_C], ctx);

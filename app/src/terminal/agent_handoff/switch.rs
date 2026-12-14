@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::HandoffAgent;
+use super::commands::exit_command;
 
 /// How long the agent gets to exit after the exit command, and again after Ctrl-C.
 pub const EXIT_GRACE: Duration = Duration::from_secs(5);
@@ -85,7 +86,8 @@ pub enum SwitchInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchEffect {
     PrepareHandoff,
-    SendExitCommand(HandoffAgent),
+    /// Types the agent's exit command, then Enter.
+    SendExitCommand(&'static str),
     /// Ctrl-C twice, a moment apart.
     SendCtrlC,
     StartTimer {
@@ -193,15 +195,22 @@ impl AgentSwitch {
                 Ok(handoff) if agent_exited => self.launch(to, launch_command, handoff),
                 Ok(handoff) => {
                     let timer = self.timer(EXIT_GRACE);
+                    let (stage, exit) = match exit_command(from) {
+                        Some(command) => (
+                            ExitStage::ExitCommand,
+                            SwitchEffect::SendExitCommand(command),
+                        ),
+                        None => (ExitStage::CtrlC, SwitchEffect::SendCtrlC),
+                    };
                     (
                         SwitchPhase::Exiting {
                             from,
                             to,
                             launch_command,
                             handoff,
-                            stage: ExitStage::ExitCommand,
+                            stage,
                         },
-                        vec![SwitchEffect::SendExitCommand(from), timer],
+                        vec![exit, timer],
                     )
                 }
                 Err(PrepareError::TargetNotInstalled) => (

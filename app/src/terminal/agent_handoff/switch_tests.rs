@@ -29,10 +29,7 @@ fn timer_token(effects: &[SwitchEffect], expected: Duration) -> u64 {
 fn exiting() -> (AgentSwitch, u64) {
     let mut switch = started();
     let effects = switch.handle(SwitchInput::Prepared(Ok(PathBuf::from(HANDOFF))));
-    assert_eq!(
-        effects[0],
-        SwitchEffect::SendExitCommand(HandoffAgent::Claude)
-    );
+    assert_eq!(effects[0], SwitchEffect::SendExitCommand("/exit"));
     let token = timer_token(&effects, EXIT_GRACE);
     (switch, token)
 }
@@ -221,4 +218,26 @@ fn ignores_a_second_start_and_switching_to_the_same_agent() {
         .is_empty()
     );
     assert!(!idle.is_active());
+}
+
+#[test]
+fn agent_without_exit_command_goes_straight_to_ctrl_c() {
+    let mut switch = AgentSwitch::default();
+    switch.handle(SwitchInput::Start {
+        from: HandoffAgent::Antigravity,
+        to: HandoffAgent::Claude,
+        launch_command: "claude".to_owned(),
+    });
+    let effects = switch.handle(SwitchInput::Prepared(Ok(PathBuf::from(HANDOFF))));
+    assert_eq!(effects[0], SwitchEffect::SendCtrlC);
+    let token = timer_token(&effects, EXIT_GRACE);
+    // The Ctrl-C stage timing out leaves the switch stuck for a force quit.
+    assert!(switch.handle(SwitchInput::Timeout { token }).is_empty());
+    assert!(matches!(
+        switch.phase(),
+        SwitchPhase::Stuck {
+            force_quit_sent: false,
+            ..
+        }
+    ));
 }

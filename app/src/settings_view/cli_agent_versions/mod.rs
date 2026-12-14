@@ -10,11 +10,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use instant::Instant;
-use warpui::clipboard::ClipboardContent;
-use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
-
 pub use probe::{CleanupCandidate, CleanupReport, InstallSource, Version};
 pub use render::{InstalledAgentsMouseStates, render_installed_agents};
+use warpui::clipboard::ClipboardContent;
+use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 use crate::terminal::local_shell::LocalShellState;
 
@@ -72,14 +71,6 @@ impl Component {
             Component::Codex => "npm i -g @openai/codex",
         }
     }
-}
-
-/// Whether `component`'s program resolves on `interactive_path`, or on the fallback `PATH` when
-/// the interactive shell's isn't known.
-pub fn is_installed(component: Component, interactive_path: Option<String>) -> bool {
-    system::ProbeEnv::new(interactive_path)
-        .resolve(component.program())
-        .is_some()
 }
 
 /// The path of `program` on `interactive_path`, or on the fallback `PATH` when the interactive

@@ -18,8 +18,12 @@ don't change.
   Codex…" next to the icon.
 - If the agent won't exit, the footer shows "Claude Code didn't exit" with a "Force quit"
   button and a dismiss button.
-- The Command Palette has "Switch agent: Claude Code / Codex" while Claude Code or Codex is
-  running in the pane. It switches to the other one.
+- The menu always lists Claude Code and Codex, plus every other supported CLI agent found on
+  the shell's `PATH` (Gemini, Antigravity, Grok, OpenCode, Cursor, Copilot, Amp, Droid, Goose,
+  Kiro, Auggie, Pi, oh-my-pi, Muse Code). Agents without a known exit command are stopped with
+  Ctrl-C; agents without a known transcript format hand off git state only.
+- The Command Palette has "Switch CLI agent" while a supported agent is running in the pane.
+  From Claude Code it switches to Codex; from any other agent, to Claude Code.
 - Every failure ends the switch with an error toast. The terminal stays usable: if the
   handoff can't be written or the target isn't installed, the current agent keeps running.
 

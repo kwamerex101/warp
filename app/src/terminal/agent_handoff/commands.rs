@@ -4,12 +4,26 @@ use std::path::Path;
 
 use super::HandoffAgent;
 
-/// The slash command that quits the agent.
-pub fn exit_command(agent: HandoffAgent) -> &'static str {
+/// The slash command that quits the agent, or `None` when it isn't known and Ctrl-C is used.
+pub fn exit_command(agent: HandoffAgent) -> Option<&'static str> {
     match agent {
-        HandoffAgent::Claude => "/exit",
+        HandoffAgent::Claude => Some("/exit"),
         // Codex also accepts `/exit`; `/quit` is its primary name.
-        HandoffAgent::Codex => "/quit",
+        HandoffAgent::Codex => Some("/quit"),
+        HandoffAgent::Gemini
+        | HandoffAgent::Antigravity
+        | HandoffAgent::Grok
+        | HandoffAgent::OpenCode
+        | HandoffAgent::Copilot
+        | HandoffAgent::Cursor
+        | HandoffAgent::Amp
+        | HandoffAgent::Droid
+        | HandoffAgent::Goose
+        | HandoffAgent::Kiro
+        | HandoffAgent::Auggie
+        | HandoffAgent::Pi
+        | HandoffAgent::OhMyPi
+        | HandoffAgent::Muse => None,
     }
 }
 
@@ -18,8 +32,23 @@ pub fn launch_command(agent: HandoffAgent, session_id: Option<&str>) -> String {
     let program = agent.program();
     match session_id.filter(|id| is_safe_session_id(id)) {
         Some(id) => match agent {
-            HandoffAgent::Claude => format!("{program} --resume {id}"),
+            HandoffAgent::Claude | HandoffAgent::Antigravity | HandoffAgent::Cursor => {
+                format!("{program} --resume {id}")
+            }
             HandoffAgent::Codex => format!("{program} resume {id}"),
+            // Resume flags not yet confirmed for these; they start a new session.
+            HandoffAgent::Gemini
+            | HandoffAgent::Grok
+            | HandoffAgent::OpenCode
+            | HandoffAgent::Copilot
+            | HandoffAgent::Amp
+            | HandoffAgent::Droid
+            | HandoffAgent::Goose
+            | HandoffAgent::Kiro
+            | HandoffAgent::Auggie
+            | HandoffAgent::Pi
+            | HandoffAgent::OhMyPi
+            | HandoffAgent::Muse => program.to_owned(),
         },
         None => program.to_owned(),
     }
