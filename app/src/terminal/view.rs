@@ -443,7 +443,7 @@ use crate::terminal::cli_agent_sessions::plugin_manager::{PluginModalKind, plugi
 use crate::terminal::cli_agent_sessions::{
     CLIAgentInputEntrypoint, CLIAgentInputState, CLIAgentRichInputCloseReason, CLIAgentSession,
     CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel,
-    CLIAgentSessionsModelEvent,
+    CLIAgentSessionsModelEvent, is_interrupt_keystroke,
 };
 use crate::terminal::color::List;
 use crate::terminal::command_corrections_denylist::COMMAND_CORRECTIONS_PREFERRED_DENYLIST;
@@ -9995,21 +9995,22 @@ impl TerminalView {
 
     /// Writes a shared session viewer's bytes to the pty.
     ///
-    /// A lone Ctrl-C byte that is actually forwarded to the PTY is
-    /// additionally observed by `CLIAgentSessionsModel` so that an interrupt
-    /// which silently kills a third-party harness turn (no plugin hook fires
-    /// on user interrupt) can still resolve the session, and its task, to
-    /// Cancelled. See `CLIAgentSessionsModel::observe_ctrl_c_write`.
-    /// Observation never delays or drops the write itself, and never arms a
-    /// window for a byte that `write_user_bytes_to_pty` rejected (e.g. the
-    /// active block is under agent control).
+    /// Outside `LocalOnlyNoAccount` builds, a lone Ctrl-C byte that is actually forwarded is
+    /// additionally observed by `CLIAgentSessionsModel` so that an interrupt which silently kills
+    /// a third-party harness turn (no plugin hook fires on user interrupt) can still resolve the
+    /// session, and its task, to Cancelled. See `CLIAgentSessionsModel::observe_interrupt_write`.
+    /// `write_user_bytes_to_pty` observes interrupts itself in `LocalOnlyNoAccount` builds.
     pub fn write_viewer_bytes_to_pty(&mut self, bytes: Vec<u8>, ctx: &mut ViewContext<Self>) {
         let is_ctrl_c = bytes == [0x03];
         let forwarded = self.write_user_bytes_to_pty(bytes, ctx);
-        if forwarded && is_ctrl_c && FeatureFlag::CtrlCCancelsThirdPartyHarness.is_enabled() {
+        if forwarded
+            && is_ctrl_c
+            && !FeatureFlag::LocalOnlyNoAccount.is_enabled()
+            && FeatureFlag::CtrlCCancelsThirdPartyHarness.is_enabled()
+        {
             let terminal_view_id = self.view_id;
             CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions, ctx| {
-                sessions.observe_ctrl_c_write(terminal_view_id, ctx);
+                sessions.observe_interrupt_write(terminal_view_id, ctx);
             });
         }
     }
@@ -10036,6 +10037,10 @@ impl TerminalView {
     /// Also calls logic to emit a sync event. Returns whether the bytes were
     /// actually forwarded to the PTY: `false` when the active block is under
     /// agent control, in which case nothing is written.
+    ///
+    /// In `LocalOnlyNoAccount` builds, an Esc or Ctrl-C keystroke is also observed by
+    /// `CLIAgentSessionsModel::observe_interrupt_write`, since Claude Code fires no hook on a
+    /// user interrupt.
     pub(crate) fn write_user_bytes_to_pty<B: Into<Cow<'static, [u8]>>>(
         &mut self,
         data: B,
@@ -10058,10 +10063,19 @@ impl TerminalView {
 
         let bytes = data.into();
         let bytes_vec = bytes.to_vec();
+        let is_interrupt = FeatureFlag::LocalOnlyNoAccount.is_enabled()
+            && FeatureFlag::CtrlCCancelsThirdPartyHarness.is_enabled()
+            && is_interrupt_keystroke(&bytes_vec);
         self.clear_selected_blocks(ctx);
         self.update_scroll_position_locking(ScrollPositionUpdate::AfterWriteUserBytesToPty, ctx);
         self.write_to_pty(bytes, ctx);
         self.emit_non_editor_typed_event(bytes_vec, ctx);
+        if is_interrupt {
+            let terminal_view_id = self.view_id;
+            CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions, ctx| {
+                sessions.observe_interrupt_write(terminal_view_id, ctx);
+            });
+        }
         true
     }
 
