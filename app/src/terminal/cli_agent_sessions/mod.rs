@@ -433,6 +433,14 @@ impl CLIAgentSessionsModel {
         self.sessions.get(&terminal_view_id)
     }
 
+    /// Whether the session has submitted a prompt, i.e. its `InProgress` status reflects a real
+    /// turn rather than the optimistic status set at registration.
+    pub fn has_seen_prompt_submit(&self, terminal_view_id: EntityId) -> bool {
+        self.ctrl_c_cancel_state
+            .get(&terminal_view_id)
+            .is_some_and(|state| state.has_seen_prompt_submit)
+    }
+
     pub fn sessions(&self) -> impl Iterator<Item = (EntityId, &CLIAgentSession)> {
         self.sessions.iter().map(|(id, session)| (*id, session))
     }

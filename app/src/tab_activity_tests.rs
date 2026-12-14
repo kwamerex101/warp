@@ -17,6 +17,46 @@ fn signals<'a>(
     }
 }
 
+fn tracked(status: &CLIAgentSessionStatus) -> CliAgentSignal<'_> {
+    CliAgentSignal::Tracked {
+        status,
+        turn_started: true,
+    }
+}
+
+#[test]
+fn freshly_started_cli_agent_is_idle_until_its_first_prompt() {
+    let status = CLIAgentSessionStatus::InProgress;
+    let before_first_prompt = CliAgentSignal::Tracked {
+        status: &status,
+        turn_started: false,
+    };
+    assert_eq!(
+        pane_activity(signals(before_first_prompt, None, Some(Instant::now()))),
+        TabActivity::Idle
+    );
+    assert_eq!(
+        pane_activity(signals(tracked(&status), None, None)),
+        WORKING_NOW
+    );
+}
+
+#[test]
+fn cli_agent_blocked_before_first_prompt_still_needs_attention() {
+    let status = CLIAgentSessionStatus::Blocked {
+        message: None,
+        source: BlockedSource::PermissionRequest,
+    };
+    let signal = CliAgentSignal::Tracked {
+        status: &status,
+        turn_started: false,
+    };
+    assert_eq!(
+        pane_activity(signals(signal, None, None)),
+        TabActivity::NeedsAttention
+    );
+}
+
 #[test]
 fn cli_agent_statuses_map_to_activity() {
     let cases = [
@@ -46,7 +86,7 @@ fn cli_agent_statuses_map_to_activity() {
         (CLIAgentSessionStatus::Cancelled, TabActivity::Idle),
     ];
     for (status, expected) in cases {
-        let activity = pane_activity(signals(CliAgentSignal::Tracked(&status), None, None));
+        let activity = pane_activity(signals(tracked(&status), None, None));
         assert_eq!(activity, expected, "{status:?}");
     }
 }
@@ -56,7 +96,7 @@ fn cli_agent_pane_ignores_its_long_running_command() {
     let started = Some(Instant::now());
     let idle_agent = CLIAgentSessionStatus::Success;
     assert_eq!(
-        pane_activity(signals(CliAgentSignal::Tracked(&idle_agent), None, started)),
+        pane_activity(signals(tracked(&idle_agent), None, started)),
         TabActivity::Idle
     );
     assert_eq!(
