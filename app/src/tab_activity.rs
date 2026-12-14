@@ -78,7 +78,12 @@ pub(crate) enum CliAgentSignal<'a> {
     None,
     /// A session exists but has no plugin-backed status, so busy and idle look the same.
     Untracked,
-    Tracked(&'a CLIAgentSessionStatus),
+    Tracked {
+        status: &'a CLIAgentSessionStatus,
+        /// Whether a prompt has been submitted. Sessions register as `InProgress` before any
+        /// turn, so an agent sitting at its first prompt would otherwise spin forever.
+        turn_started: bool,
+    },
 }
 
 /// Raw per-pane inputs to [`pane_activity`].
@@ -94,7 +99,11 @@ pub(crate) fn pane_activity(signals: PaneSignals<'_>) -> TabActivity {
     match signals.cli_agent {
         // The agent's PTY runs a long-lived command whether or not the agent is working, so the
         // shell-command signal would spin forever; only the agent's own status counts here.
-        CliAgentSignal::Tracked(status) => return cli_agent_activity(status),
+        CliAgentSignal::Tracked {
+            status: CLIAgentSessionStatus::InProgress,
+            turn_started: false,
+        } => return TabActivity::Idle,
+        CliAgentSignal::Tracked { status, .. } => return cli_agent_activity(status),
         CliAgentSignal::Untracked => return TabActivity::Idle,
         CliAgentSignal::None => {}
     }
@@ -153,9 +162,12 @@ fn indicator_enabled(app: &AppContext) -> bool {
 }
 
 fn terminal_view_activity(terminal_view: &TerminalView, app: &AppContext) -> TabActivity {
-    let session = CLIAgentSessionsModel::as_ref(app).session(terminal_view.id());
-    let cli_agent = match session {
-        Some(session) if session.supports_rich_status() => CliAgentSignal::Tracked(&session.status),
+    let sessions = CLIAgentSessionsModel::as_ref(app);
+    let cli_agent = match sessions.session(terminal_view.id()) {
+        Some(session) if session.supports_rich_status() => CliAgentSignal::Tracked {
+            status: &session.status,
+            turn_started: sessions.has_seen_prompt_submit(terminal_view.id()),
+        },
         Some(_) => CliAgentSignal::Untracked,
         None => CliAgentSignal::None,
     };
