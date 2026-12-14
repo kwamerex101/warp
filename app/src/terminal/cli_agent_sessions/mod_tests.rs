@@ -10,7 +10,7 @@ use super::event::{
 };
 use super::{
     BlockedSource, CLIAgentInputEntrypoint, CLIAgentInputState, CLIAgentSession,
-    CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel,
+    CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel, is_interrupt_keystroke,
 };
 use crate::ai::blocklist::InputConfig;
 use crate::terminal::CLIAgent;
@@ -968,7 +968,7 @@ fn ctrl_c_does_not_arm_on_optimistic_in_progress_before_prompt_submit() {
         });
 
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
 
         assert!(
@@ -996,7 +996,7 @@ fn ctrl_c_arms_when_in_progress_rich_and_prompt_submitted() {
         });
 
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
 
         assert!(model.read(&app, |m, _| {
@@ -1029,7 +1029,7 @@ fn ctrl_c_arms_when_blocked_rich_and_prompt_submitted() {
         });
 
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
 
         assert!(model.read(&app, |m, _| {
@@ -1058,7 +1058,7 @@ fn ctrl_c_does_not_arm_when_status_is_success() {
         });
 
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
 
         assert!(!model.read(&app, |m, _| {
@@ -1093,7 +1093,7 @@ fn ctrl_c_does_not_arm_for_codex_osc9_fallback_session() {
         });
 
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
 
         assert!(
@@ -1120,7 +1120,7 @@ fn window_lapse_transitions_session_to_cancelled() {
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
 
         Timer::after(TEST_WINDOW + TEST_WINDOW_BUFFER).await;
@@ -1154,7 +1154,7 @@ fn assert_event_disarms_pending_cancel(disarming_event: CLIAgentEvent) {
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
         assert!(model.read(&app, |m, _| {
             m.has_pending_or_resolved_ctrl_c_cancel(view_id)
@@ -1239,7 +1239,7 @@ fn idle_prompt_does_not_disarm_pending_cancel() {
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
         assert!(model.read(&app, |m, _| {
             m.has_pending_or_resolved_ctrl_c_cancel(view_id)
@@ -1283,7 +1283,7 @@ fn late_stop_after_cancelled_flips_status_to_success() {
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
         Timer::after(TEST_WINDOW + TEST_WINDOW_BUFFER).await;
         model.read(&app, |m, _| {
@@ -1324,7 +1324,7 @@ fn prompt_submit_after_cancelled_returns_session_to_in_progress() {
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
         Timer::after(TEST_WINDOW + TEST_WINDOW_BUFFER).await;
         model.read(&app, |m, _| {
@@ -1369,7 +1369,7 @@ fn stale_timer_callback_after_disarming_event_does_not_overwrite_newer_status() 
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
         let armed_token = model
             .read(&app, |m, _| {
@@ -1425,7 +1425,7 @@ fn remove_session_clears_pending_cancel_state() {
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, TEST_WINDOW, ctx);
+            m.observe_interrupt_write_with_window(view_id, TEST_WINDOW, ctx);
         });
         assert!(model.read(&app, |m, _| m.ctrl_c_cancel_state.contains_key(&view_id)));
 
@@ -1464,7 +1464,7 @@ fn second_ctrl_c_while_armed_reuses_the_existing_window() {
             m.update_from_event(view_id, &rich_event(CLIAgentEventType::PromptSubmit), ctx);
         });
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, window, ctx);
+            m.observe_interrupt_write_with_window(view_id, window, ctx);
         });
 
         // Second Ctrl-C at t=250ms, shortly before the original t=300ms
@@ -1473,7 +1473,7 @@ fn second_ctrl_c_while_armed_reuses_the_existing_window() {
         // are unambiguous at this checkpoint.
         Timer::after(before_deadline).await;
         model.update(&mut app, |m, ctx| {
-            m.observe_ctrl_c_write_with_window(view_id, window, ctx);
+            m.observe_interrupt_write_with_window(view_id, window, ctx);
         });
         Timer::after(checkpoint_after_second_ctrl_c).await;
 
@@ -1485,4 +1485,46 @@ fn second_ctrl_c_while_armed_reuses_the_existing_window() {
             );
         });
     });
+}
+
+#[test]
+fn is_interrupt_keystroke_accepts_esc_and_ctrl_c_presses() {
+    let interrupts: [&[u8]; 7] = [
+        b"\x03",
+        b"\x1b",
+        b"\x1b[27u",
+        b"\x1b[27;1u",
+        b"\x1b[27;1:1u",
+        b"\x1b[99;5u",
+        b"\x1b[99;5:1u",
+    ];
+    for bytes in interrupts {
+        assert!(
+            is_interrupt_keystroke(bytes),
+            "{bytes:?} should be an interrupt"
+        );
+    }
+}
+
+#[test]
+fn is_interrupt_keystroke_rejects_everything_else() {
+    let others: [&[u8]; 11] = [
+        b"",
+        b"\x1b[27;1:3u",
+        b"\x1b[27;1:2u",
+        b"\x1b[99;5:3u",
+        b"\x1b[99;5:2u",
+        b"\x1b[27;5u",
+        b"\x1b[A",
+        b"\x1bv",
+        b"\x03\x03",
+        b"\x1b\x1b",
+        b"hello\x03",
+    ];
+    for bytes in others {
+        assert!(
+            !is_interrupt_keystroke(bytes),
+            "{bytes:?} should not be an interrupt"
+        );
+    }
 }

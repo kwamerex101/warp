@@ -15,9 +15,25 @@ use self::listener::CLIAgentSessionListener;
 use super::CLIAgent;
 use crate::ai::blocklist::InputConfig;
 
+/// Returns whether `bytes` is exactly one unmodified Esc press or one Ctrl-C press, in either the
+/// legacy or the kitty keyboard protocol encoding. Key releases, repeats and modified Esc are not
+/// interrupts.
+pub fn is_interrupt_keystroke(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        b"\x03"
+            | b"\x1b"
+            | b"\x1b[27u"
+            | b"\x1b[27;1u"
+            | b"\x1b[27;1:1u"
+            | b"\x1b[99;5u"
+            | b"\x1b[99;5:1u"
+    )
+}
+
 /// How long to wait, after observing a synthesized Ctrl-C write to a working
 /// CLI agent session's PTY, for further plugin activity before concluding the
-/// interrupt silently cancelled the session. See `observe_ctrl_c_write`.
+/// interrupt silently cancelled the session. See `observe_interrupt_write`.
 pub const CTRL_C_CANCEL_WINDOW: Duration = Duration::from_secs(2);
 
 const NEEDS_INPUT_STATUS_MESSAGE: &str = "Agent requires user input";
@@ -45,7 +61,7 @@ pub enum CLIAgentSessionStatus {
     },
     /// The user interrupted the session with Ctrl-C and no further plugin
     /// activity was observed within the grace window (see
-    /// `observe_ctrl_c_write`). Not terminal: a later `prompt_submit`
+    /// `observe_interrupt_write`). Not terminal: a later `prompt_submit`
     /// returns the session to `InProgress` like any other resumed turn.
     Cancelled,
 }
@@ -381,7 +397,7 @@ impl CLIAgentSessionsModelEvent {
 
 /// Per-session state for a Ctrl-C-initiated pending cancellation. Kept
 /// separate from `CLIAgentSession` because it is synthesized entirely
-/// client-side (see `observe_ctrl_c_write`) rather than reported by the
+/// client-side (see `observe_interrupt_write`) rather than reported by the
 /// plugin protocol.
 #[derive(Default)]
 struct CtrlCCancelState {
@@ -406,7 +422,7 @@ pub struct CLIAgentSessionsModel {
     /// Tracks (agent, remote_host) pairs where an auto plugin operation (install or update) has failed.
     /// Shared across all views so failure in one tab is reflected everywhere.
     plugin_auto_failures: HashSet<(CLIAgent, Option<String>)>,
-    /// Ctrl-C pending-cancel state, keyed by terminal view. See `observe_ctrl_c_write`.
+    /// Ctrl-C pending-cancel state, keyed by terminal view. See `observe_interrupt_write`.
     ctrl_c_cancel_state: HashMap<EntityId, CtrlCCancelState>,
     /// Source of `CtrlCCancelState::armed_token` values. Monotonically increasing;
     /// never reused, so a stale callback can never alias a newer window.
@@ -606,10 +622,11 @@ impl CLIAgentSessionsModel {
         }
     }
 
-    /// Observes a Ctrl-C byte (`0x03`) written to this session's PTY.
+    /// Observes an interrupt keystroke (Esc or Ctrl-C, see
+    /// `is_interrupt_keystroke`) written to this session's PTY.
     ///
     /// This is observation only: the caller is responsible for forwarding the
-    /// byte to the PTY unchanged and immediately, regardless of what this
+    /// bytes to the PTY unchanged and immediately, regardless of what this
     /// does. If the session is currently interruptible — `InProgress` or
     /// `Blocked`, rich-status-capable (excludes the Codex OSC 9 fallback),
     /// and has seen at least one `prompt_submit` (guarding against the
@@ -617,17 +634,17 @@ impl CLIAgentSessionsModel {
     /// started) — arms a grace window after which the session resolves to
     /// `Cancelled` if no disarming plugin activity arrives first (any event
     /// except `IdlePrompt`, which is evidence of idleness rather than
-    /// aliveness; see `update_from_event`). A second Ctrl-C while a window
+    /// aliveness; see `update_from_event`). A second interrupt while a window
     /// is already armed reuses it rather than resetting the clock.
-    pub fn observe_ctrl_c_write(
+    pub fn observe_interrupt_write(
         &mut self,
         terminal_view_id: EntityId,
         ctx: &mut ModelContext<Self>,
     ) {
-        self.observe_ctrl_c_write_with_window(terminal_view_id, CTRL_C_CANCEL_WINDOW, ctx);
+        self.observe_interrupt_write_with_window(terminal_view_id, CTRL_C_CANCEL_WINDOW, ctx);
     }
 
-    fn observe_ctrl_c_write_with_window(
+    fn observe_interrupt_write_with_window(
         &mut self,
         terminal_view_id: EntityId,
         window: Duration,
