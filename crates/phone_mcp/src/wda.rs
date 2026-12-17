@@ -21,8 +21,10 @@ const BACK_EDGE_X: f64 = 2.0;
 pub(crate) enum WdaError {
     /// WDA did not answer (connection refused, timeout, broken transport).
     Unreachable(String),
-    /// WDA answered with an error status or a body this client cannot read.
+    /// WDA answered with a non-success HTTP status.
     Http { status: u16, body: String },
+    /// WDA answered successfully but the body could not be decoded.
+    Malformed(String),
     /// The session id was rejected again right after a new session was created.
     SessionLost,
 }
@@ -33,6 +35,9 @@ impl fmt::Display for WdaError {
             Self::Unreachable(reason) => write!(f, "WebDriverAgent is unreachable: {reason}"),
             Self::Http { status, body } => {
                 write!(f, "WebDriverAgent returned HTTP {status}: {body}")
+            }
+            Self::Malformed(reason) => {
+                write!(f, "WebDriverAgent sent an unreadable response: {reason}")
             }
             Self::SessionLost => write!(f, "the WebDriverAgent session was lost"),
         }
@@ -311,9 +316,8 @@ impl<T: Transport> Wda<T> {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        STANDARD.decode(encoded).map_err(|error| WdaError::Http {
-            status: 200,
-            body: format!("screenshot is not valid base64: {error}"),
+        STANDARD.decode(encoded).map_err(|error| {
+            WdaError::Malformed(format!("screenshot is not valid base64: {error}"))
         })
     }
 
@@ -489,10 +493,7 @@ fn ensure_success(status: u16, body: &Value) -> Result<(), WdaError> {
 }
 
 fn malformed(body: &Value) -> WdaError {
-    WdaError::Http {
-        status: 200,
-        body: format!("unexpected response: {body}"),
-    }
+    WdaError::Malformed(format!("unexpected response: {body}"))
 }
 
 fn is_visible(node: &Value) -> bool {

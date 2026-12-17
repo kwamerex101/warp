@@ -574,3 +574,15 @@ async fn connection_refused_is_unreachable() {
 
     assert!(matches!(wda.locked().await, Err(WdaError::Unreachable(_))));
 }
+
+#[tokio::test]
+async fn malformed_screenshot_is_malformed() {
+    let transport = ScriptedTransport::new();
+    transport.expect(Method::GET, "/screenshot", 200, ok(json!("not base64!!")));
+    let wda = Wda::new(transport);
+
+    assert!(matches!(
+        wda.screenshot_png().await,
+        Err(WdaError::Malformed(_))
+    ));
+}
