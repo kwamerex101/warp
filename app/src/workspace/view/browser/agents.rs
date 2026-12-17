@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use command::r#async::Command;
 use futures::{FutureExt as _, select};
+use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, value};
 use warpui::r#async::Timer;
 
@@ -206,6 +207,57 @@ async fn run_command(
     })
 }
 
+/// What `connect_agents` does with Claude's entry for a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaudeEntry {
+    Add,
+    Keep,
+    /// Remove and add again, because the entry runs another copy of this app.
+    Replace,
+}
+
+/// Decides from whether Claude has an entry and the command it registered, `None` when that
+/// command couldn't be read.
+fn claude_entry_action(
+    spec: &McpServerSpec,
+    already_added: bool,
+    registered_command: Option<&str>,
+) -> ClaudeEntry {
+    if !already_added {
+        return ClaudeEntry::Add;
+    }
+    // Only an absolute path names a particular copy of the app; a command such as `npx` resolves
+    // through PATH, so a differently spelled entry for it still works.
+    match registered_command {
+        Some(command) if Path::new(&spec.command).is_absolute() && command != spec.command => {
+            ClaudeEntry::Replace
+        }
+        Some(_) | None => ClaudeEntry::Keep,
+    }
+}
+
+/// The command of the user-scope entry `name` in the text of `~/.claude.json`.
+fn claude_registered_command(config: &str, name: &str) -> Option<String> {
+    let config: Value = serde_json::from_str(config).ok()?;
+    config["mcpServers"][name]["command"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn claude_config_path() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .map(|dir| dir.join(".claude.json"))
+}
+
+fn read_claude_registered_command(name: &str) -> Option<String> {
+    let path = claude_config_path()?;
+    let config = std::fs::read_to_string(path).ok()?;
+    claude_registered_command(&config, name)
+}
+
 fn claude_args(subcommand: &[&str], name: &str, trailing: &[String]) -> Vec<String> {
     let mut args = vec!["mcp".to_owned()];
     args.extend(subcommand.iter().map(|arg| (*arg).to_owned()));
@@ -255,19 +307,32 @@ pub async fn connect_agents(
 ) -> Vec<Result<&'static str, String>> {
     let mut results = Vec::new();
     if let Some(program) = resolve_program("claude", interactive_path.clone()) {
-        // An existing entry is kept as is: removing it first would lose it if `add` then failed.
         let get = ["mcp", "get", spec.name].map(str::to_owned);
         let already_added = run_command(program.clone(), &get, interactive_path.clone())
             .await
             .is_ok_and(|result| result.success);
-        if already_added {
-            results.push(Ok(CLAUDE_NAME));
+        let registered = if already_added {
+            read_claude_registered_command(spec.name)
         } else {
-            let mut trailing = vec!["--".to_owned(), spec.command.clone()];
-            trailing.extend(spec.args.iter().cloned());
-            let add = claude_args(&["add"], spec.name, &trailing);
-            results.push(run_claude(program, add, interactive_path.clone()).await);
-        }
+            None
+        };
+        let mut trailing = vec!["--".to_owned(), spec.command.clone()];
+        trailing.extend(spec.args.iter().cloned());
+        let add = claude_args(&["add"], spec.name, &trailing);
+        // A working entry is kept rather than re-added, since removing it first would lose it if
+        // `add` then failed. One pointing at another copy of the app is stale, so it is replaced.
+        let result = match claude_entry_action(spec, already_added, registered.as_deref()) {
+            ClaudeEntry::Keep => Ok(CLAUDE_NAME),
+            ClaudeEntry::Add => run_claude(program, add, interactive_path.clone()).await,
+            ClaudeEntry::Replace => {
+                let remove = claude_args(&["remove"], spec.name, &[]);
+                match run_claude(program.clone(), remove, interactive_path.clone()).await {
+                    Ok(_) => run_claude(program, add, interactive_path.clone()).await,
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        results.push(result);
     }
     if resolve_program("codex", interactive_path).is_some() {
         results.push(update_codex(|existing| {

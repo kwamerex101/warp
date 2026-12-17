@@ -238,3 +238,73 @@ fn claude_args_name_the_server_and_append_the_command() {
         ]
     );
 }
+
+fn phone_spec(command: &str) -> McpServerSpec {
+    McpServerSpec {
+        name: "lazy-terminal-phone",
+        command: command.to_owned(),
+        args: vec!["phone-mcp".to_owned()],
+    }
+}
+
+#[test]
+fn claude_entry_is_added_when_missing() {
+    assert_eq!(
+        claude_entry_action(&phone_spec("/bin/lt"), false, None),
+        ClaudeEntry::Add
+    );
+}
+
+#[test]
+fn claude_entry_with_the_same_command_is_kept() {
+    assert_eq!(
+        claude_entry_action(&phone_spec("/bin/lt"), true, Some("/bin/lt")),
+        ClaudeEntry::Keep
+    );
+}
+
+#[test]
+fn claude_entry_with_another_absolute_command_is_replaced() {
+    assert_eq!(
+        claude_entry_action(&phone_spec("/new/lt"), true, Some("/old/lt")),
+        ClaudeEntry::Replace
+    );
+}
+
+#[test]
+fn claude_entry_whose_command_cannot_be_read_is_kept() {
+    assert_eq!(
+        claude_entry_action(&phone_spec("/new/lt"), true, None),
+        ClaudeEntry::Keep
+    );
+}
+
+#[test]
+fn browser_entry_is_kept_whatever_it_runs() {
+    assert_eq!(
+        claude_entry_action(&browser_spec(), true, Some("/usr/local/bin/npx")),
+        ClaudeEntry::Keep
+    );
+}
+
+#[test]
+fn registered_command_is_read_from_claude_json() {
+    let config = r#"{"mcpServers": {"lazy-terminal-phone": {"type": "stdio", "command": "/old/lt", "args": ["phone-mcp"]}}}"#;
+    assert_eq!(
+        claude_registered_command(config, "lazy-terminal-phone").as_deref(),
+        Some("/old/lt")
+    );
+    assert_eq!(claude_registered_command(config, "other"), None);
+    assert_eq!(claude_registered_command("{}", "lazy-terminal-phone"), None);
+    assert_eq!(
+        claude_registered_command("not json", "lazy-terminal-phone"),
+        None
+    );
+    assert_eq!(
+        claude_registered_command(
+            r#"{"mcpServers": {"lazy-terminal-phone": {"command": 5}}}"#,
+            "lazy-terminal-phone"
+        ),
+        None
+    );
+}
