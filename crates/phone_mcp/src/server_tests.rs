@@ -162,6 +162,8 @@ async fn phone_run_returns_json_and_jpeg() {
     assert_eq!(report["steps"][0]["ok"], true);
     assert_eq!(report["screenshots"], json!([]));
     assert!(report.get("text").is_none());
+    assert!(report["total_ms"].is_u64(), "{report}");
+    assert!(report["capture_ms"].is_u64(), "{report}");
     assert_eq!(result.content.len(), 2);
     let image = result.content[1].as_image().expect("jpeg content");
     assert_eq!(image.mime_type, "image/jpeg");
@@ -251,6 +253,21 @@ async fn phone_run_zero_limits_are_tool_errors() {
         let result = call(&harness.client, "phone_run", arguments).await.unwrap();
         assert_eq!(result.is_error, Some(true));
     }
+    assert!(harness.transport.requests().is_empty());
+}
+
+#[tokio::test]
+async fn phone_run_with_too_many_steps_is_a_tool_error_before_touching_the_phone() {
+    let harness = connect().await;
+    let result = call(
+        &harness.client,
+        "phone_run",
+        json!({"goal": "g", "steps": [{"home": true}, {"home": true}, {"home": true}], "max_steps": 2}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(text(&result), "too many steps: 3 > 2");
     assert!(harness.transport.requests().is_empty());
 }
 

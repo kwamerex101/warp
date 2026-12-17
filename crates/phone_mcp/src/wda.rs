@@ -18,6 +18,22 @@ const MAX_LABELS_CHECKED: usize = 5;
 const TAP_HOLD_MS: u64 = 50;
 const SWIPE_SECONDS: f64 = 0.3;
 const BACK_EDGE_X: f64 = 2.0;
+const UNLABELLED: &str = "<unlabelled>";
+/// The English titles iOS gives the return key for each `UIReturnKeyType`.
+const RETURN_KEY_TITLES: [&str; 12] = [
+    "return",
+    "go",
+    "google",
+    "join",
+    "next",
+    "route",
+    "search",
+    "send",
+    "yahoo",
+    "done",
+    "emergency call",
+    "continue",
+];
 
 #[derive(Debug)]
 pub(crate) enum WdaError {
@@ -104,12 +120,12 @@ impl Transport for HttpTransport {
         let response = request
             .send()
             .await
-            .map_err(|error| WdaError::Unreachable(error.to_string()))?;
+            .map_err(|error| WdaError::Unreachable(bounded(&error.to_string())))?;
         let status = response.status().as_u16();
         let text = response
             .text()
             .await
-            .map_err(|error| WdaError::Unreachable(error.to_string()))?;
+            .map_err(|error| WdaError::Unreachable(bounded(&error.to_string())))?;
         let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
         Ok((status, value))
     }
@@ -121,11 +137,35 @@ pub(crate) struct WdaStatus {
     pub session_id: Option<String>,
 }
 
+/// The element a find settled on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Target {
+    pub id: String,
+    /// How many matching elements were taken as this one target because they share its text.
+    pub matches: usize,
+    /// The label, when the find already read it.
+    pub label: Option<String>,
+    /// The name, when the find already read it.
+    pub name: Option<String>,
+}
+
+impl Target {
+    pub(crate) fn single(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            matches: 1,
+            label: None,
+            name: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Find {
-    One(String),
+    One(Target),
     None,
-    /// Several different elements match; holds their distinct labels.
+    /// Several different elements match; holds their distinct labels, `<unlabelled>` for an
+    /// element with neither label nor name.
     Ambiguous(Vec<String>),
 }
 
@@ -191,39 +231,81 @@ impl<T: Transport> Wda<T> {
     }
 
     /// Collapses the elements matching `predicate` to one target, or reports them as ambiguous.
+    /// Elements are compared by label, falling back to name; one with neither is never the same
+    /// as another.
     async fn find_matching(&self, predicate: &str) -> Result<Find, WdaError> {
         let body = self
             .session_call(Method::POST, "/elements", Some(using(predicate)))
             .await?;
-        let ids: Vec<String> = body["value"]
-            .as_array()
-            .ok_or_else(|| malformed(&body))?
-            .iter()
-            .map(|element| element_id(element).ok_or_else(|| malformed(&body)))
-            .collect::<Result<_, _>>()?;
+        let ids = element_ids(&body)?;
         match ids.as_slice() {
             [] => return Ok(Find::None),
-            [only] => return Ok(Find::One(only.clone())),
+            [only] => return Ok(Find::One(Target::single(only))),
             _ => {}
         }
 
-        let mut labels = Vec::new();
+        let mut read = Vec::new();
         for id in ids.iter().take(MAX_LABELS_CHECKED) {
-            labels.push(self.label(id).await?);
+            let label = self.label(id).await?;
+            let name = if label.is_empty() {
+                Some(self.name(id).await?)
+            } else {
+                None
+            };
+            read.push((label, name));
         }
-        let mut distinct: Vec<String> = Vec::new();
-        for label in labels {
-            if !distinct
-                .iter()
-                .any(|seen| seen.eq_ignore_ascii_case(&label))
-            {
-                distinct.push(label);
+        let mut distinct: Vec<&str> = Vec::new();
+        let mut unlabelled = 0;
+        for (label, name) in &read {
+            let text = if label.is_empty() {
+                name.as_deref().unwrap_or_default()
+            } else {
+                label
+            };
+            if text.is_empty() {
+                unlabelled += 1;
+            } else if !distinct.iter().any(|seen| seen.eq_ignore_ascii_case(text)) {
+                distinct.push(text);
             }
         }
-        if ids.len() <= MAX_LABELS_CHECKED && distinct.len() == 1 {
-            Ok(Find::One(ids[0].clone()))
-        } else {
-            Ok(Find::Ambiguous(distinct))
+        if ids.len() <= MAX_LABELS_CHECKED && unlabelled == 0 && distinct.len() == 1 {
+            let (label, name) = read.swap_remove(0);
+            return Ok(Find::One(Target {
+                id: ids[0].clone(),
+                matches: ids.len(),
+                label: Some(label),
+                name,
+            }));
+        }
+        let mut labels: Vec<String> = distinct.into_iter().map(str::to_owned).collect();
+        labels.extend(std::iter::repeat_n(UNLABELLED.to_owned(), unlabelled));
+        Ok(Find::Ambiguous(labels))
+    }
+
+    /// The label of the on-screen keyboard's return key, or `None` when no keyboard is up.
+    ///
+    /// One class-chain query limited to the keyboard's buttons finds the key by the titles iOS
+    /// gives it, so the lookup costs one query and one label read instead of reading every key.
+    /// A keyboard in another language matches nothing and is treated as having no return key.
+    pub(crate) async fn return_key_label(&self) -> Result<Option<String>, WdaError> {
+        let titles = RETURN_KEY_TITLES
+            .iter()
+            .map(|title| format!("label ==[c] '{title}'"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let chain = format!(
+            "**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`name ==[c] 'return' OR {titles}`]"
+        );
+        let body = self
+            .session_call(
+                Method::POST,
+                "/elements",
+                Some(json!({"using": "class chain", "value": chain})),
+            )
+            .await?;
+        match element_ids(&body)?.first() {
+            Some(id) => self.label(id).await.map(Some),
+            None => Ok(None),
         }
     }
 
@@ -500,6 +582,15 @@ fn using(predicate: &str) -> Value {
 /// Escapes for a single-quoted NSPredicate string literal.
 fn escape_predicate(text: &str) -> String {
     text.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+fn element_ids(body: &Value) -> Result<Vec<String>, WdaError> {
+    body["value"]
+        .as_array()
+        .ok_or_else(|| malformed(body))?
+        .iter()
+        .map(|element| element_id(element).ok_or_else(|| malformed(body)))
+        .collect()
 }
 
 fn element_id(element: &Value) -> Option<String> {

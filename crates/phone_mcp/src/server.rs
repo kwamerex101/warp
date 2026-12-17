@@ -1,6 +1,5 @@
 //! The MCP tool surface.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,12 +10,12 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::capture::to_jpeg;
-use crate::run::{RunRequest, run};
+use crate::run::{RunRequest, RunStatus, StepLog, run};
 use crate::steps::parse_steps;
 use crate::wda::{Button, Find, HttpTransport, Transport, Wda, WdaError};
 use crate::{PhoneMcpConfig, SERVER_NAME};
@@ -35,8 +34,8 @@ const PHONE_RUN_DESCRIPTION: &str = "Run a list of steps on the phone in one cal
     returned. Steps: {\"open_url\": url}, {\"launch\": bundle_id}, {\"terminate\": bundle_id}, \
     {\"tap\": text}, {\"type\": text}, {\"key\": \"return\" or \"delete\"}, {\"home\": true}, \
     {\"back\": true}, {\"swipe\": \"up\"/\"down\"/\"left\"/\"right\"}, {\"wait_for\": text, \
-    \"timeout_s\": n}, {\"screenshot\": true}. Taps that look irreversible (send, delete, pay) \
-    stop with needs_confirmation unless the step has \"confirm\": true; set it only when the user \
+    \"timeout_s\": n}, {\"screenshot\": true}. Taps and return keys that look irreversible (send, \
+    delete, pay) stop with needs_confirmation unless the step has \"confirm\": true; set it only when the user \
     asked for that action. The result is JSON with status (done, stuck, failed, needs_setup, \
     needs_confirmation) and a final screenshot.";
 
@@ -110,6 +109,19 @@ struct RunArgs {
     full_screenshot: Option<bool>,
 }
 
+/// The JSON text phone_run answers with.
+#[derive(Serialize)]
+struct RunReport<'a> {
+    #[serde(flatten)]
+    status: &'a RunStatus,
+    steps: &'a [StepLog],
+    screenshots: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+    total_ms: u64,
+    capture_ms: u64,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 struct FindArgs {
     /// The text to look for in an element's label, name, or value.
@@ -155,10 +167,15 @@ impl PhoneMcpServer {
             Ok(steps) => steps,
             Err(message) => return Ok(error_result(format!("Invalid steps: {message}"))),
         };
+        if steps.len() > max_steps {
+            return Ok(error_result(format!(
+                "too many steps: {} > {max_steps}",
+                steps.len()
+            )));
+        }
         let request = RunRequest {
             goal: args.goal,
             steps,
-            max_steps,
             timeout: Duration::from_secs(timeout_s),
             include_text: args.include_text.unwrap_or(false),
             full_screenshot: args.full_screenshot.unwrap_or(false),
@@ -175,25 +192,23 @@ impl PhoneMcpServer {
             .await
         };
 
-        let mut report = Map::new();
-        report.insert("status".to_owned(), json!(result.status.as_str()));
-        if let Some(reason) = result.status.reason() {
-            report.insert("reason".to_owned(), json!(reason));
-        }
-        report.insert("steps".to_owned(), json!(result.steps));
-        report.insert(
-            "screenshots".to_owned(),
-            result
+        let report = RunReport {
+            status: &result.status,
+            steps: &result.steps,
+            screenshots: result
                 .screenshots
                 .iter()
-                .map(|path: &PathBuf| path.to_string_lossy().into_owned())
+                .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
-        );
-        if let Some(text) = result.text {
-            report.insert("text".to_owned(), json!(text));
-        }
+            text: result.text.as_deref(),
+            total_ms: result.total_ms,
+            capture_ms: result.capture_ms,
+        };
+        let report = serde_json::to_string(&report).map_err(|error| {
+            ErrorData::internal_error(format!("Cannot encode the run report: {error}"), None)
+        })?;
 
-        let mut content = vec![ContentBlock::text(Value::Object(report).to_string())];
+        let mut content = vec![ContentBlock::text(report)];
         if let Some(jpeg) = &result.final_jpeg {
             content.push(jpeg_block(jpeg));
         }

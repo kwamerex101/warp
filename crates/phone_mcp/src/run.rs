@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::capture::{slug, to_jpeg, unix_millis};
 use crate::guards::{Progress, StuckReason, is_irreversible};
 use crate::steps::{Key, Step};
-use crate::wda::{Button, Find, Transport, Wda, WdaError};
+use crate::wda::{Button, Find, Target, Transport, Wda, WdaError};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 const TAP_FIND_LIMIT: Duration = Duration::from_secs(5);
@@ -18,7 +18,6 @@ const FINAL_CAPTURE_LIMIT: Duration = Duration::from_secs(10);
 pub(crate) struct RunRequest {
     pub goal: String,
     pub steps: Vec<Step>,
-    pub max_steps: usize,
     pub timeout: Duration,
     pub include_text: bool,
     pub full_screenshot: bool,
@@ -85,6 +84,8 @@ pub(crate) struct RunResult {
     pub final_png: Option<Vec<u8>>,
     pub screenshots: Vec<PathBuf>,
     pub text: Option<String>,
+    pub total_ms: u64,
+    pub capture_ms: u64,
 }
 
 enum StepError {
@@ -112,11 +113,14 @@ struct Recorder {
     screenshots: Vec<PathBuf>,
     folder: PathBuf,
     in_flight: Option<InFlight>,
+    /// When the screen should be still after the last action.
+    settle_until: Option<Instant>,
 }
 
 struct InFlight {
     log: StepLog,
     started: Instant,
+    acting: bool,
 }
 
 pub(crate) async fn run<T: Transport>(
@@ -125,38 +129,56 @@ pub(crate) async fn run<T: Transport>(
     settle: Duration,
     runs_dir: &Path,
 ) -> RunResult {
+    let run_started = Instant::now();
     let mut recorder = Recorder {
         steps: Vec::new(),
         screenshots: Vec::new(),
         folder: runs_dir.join(format!("{}-{}", slug(&req.goal), unix_millis())),
         in_flight: None,
+        settle_until: None,
     };
     let status = match timeout(req.timeout, drive(wda, &req, settle, &mut recorder)).await {
         Ok(status) => status,
         Err(_) => {
-            if let Some(InFlight { mut log, started }) = recorder.in_flight.take() {
+            if let Some(InFlight {
+                mut log,
+                started,
+                acting,
+            }) = recorder.in_flight.take()
+            {
                 log.ms = elapsed_ms(started);
-                "timed out".clone_into(&mut log.detail);
+                log.detail = if acting {
+                    "timed out; outcome unknown"
+                } else {
+                    "timed out"
+                }
+                .to_owned();
                 recorder.steps.push(log);
             }
             RunStatus::Failed(format!("timed out after {} s", req.timeout.as_secs_f64()))
         }
     };
 
+    let mut capture_ms = 0;
     let capture = match status {
         RunStatus::NeedsSetup(_) => FinalCapture::default(),
         RunStatus::Done
         | RunStatus::Stuck(_)
         | RunStatus::Failed(_)
         | RunStatus::NeedsConfirmation(_) => {
+            wait_to_settle(recorder.settle_until).await;
+            let capture_started = Instant::now();
             let keep_png = req.full_screenshot || status != RunStatus::Done;
-            match timeout(FINAL_CAPTURE_LIMIT, capture_final(wda, &req, keep_png)).await {
-                Ok(capture) => capture,
-                Err(_) => {
-                    log::warn!("capturing the final screen timed out");
-                    FinalCapture::default()
-                }
-            }
+            let capture =
+                match timeout(FINAL_CAPTURE_LIMIT, capture_final(wda, &req, keep_png)).await {
+                    Ok(capture) => capture,
+                    Err(_) => {
+                        log::warn!("capturing the final screen timed out");
+                        FinalCapture::default()
+                    }
+                };
+            capture_ms = elapsed_ms(capture_started);
+            capture
         }
     };
 
@@ -167,6 +189,8 @@ pub(crate) async fn run<T: Transport>(
         final_png: capture.png,
         screenshots: recorder.screenshots,
         text: capture.text,
+        total_ms: elapsed_ms(run_started),
+        capture_ms,
     }
 }
 
@@ -188,18 +212,13 @@ async fn drive<T: Transport>(
             };
         }
     }
-    if req.steps.len() > req.max_steps {
-        return RunStatus::Failed(format!(
-            "too many steps: {} > {}",
-            req.steps.len(),
-            req.max_steps
-        ));
-    }
-
     let mut progress = Progress::new();
     for (position, step) in req.steps.iter().enumerate() {
         let index = position + 1;
         loop {
+            if needs_still(step) {
+                wait_to_settle(recorder.settle_until).await;
+            }
             let started = Instant::now();
             let mut log = StepLog {
                 index,
@@ -212,6 +231,7 @@ async fn drive<T: Transport>(
             recorder.in_flight = Some(InFlight {
                 log: log.clone(),
                 started,
+                acting: acts(step),
             });
             let outcome = run_step(wda, step, recorder).await;
             recorder.in_flight = None;
@@ -221,12 +241,12 @@ async fn drive<T: Transport>(
                 Ok(()) => {
                     recorder.steps.push(log);
                     if acts(step) {
-                        sleep(settle).await;
+                        recorder.settle_until = Some(Instant::now() + settle);
                     }
                     break;
                 }
                 Err(StepError::NeedsConfirmation(label)) => {
-                    log.detail = format!("needs confirmation to tap \"{label}\"");
+                    log.detail = format!("needs confirmation for \"{label}\"");
                     recorder.steps.push(log);
                     return RunStatus::NeedsConfirmation(label);
                 }
@@ -241,12 +261,17 @@ async fn drive<T: Transport>(
                     if let Some(reason) = progress.step_failed(index) {
                         return RunStatus::Stuck(reason);
                     }
-                    sleep(settle).await;
                 }
             }
         }
     }
     RunStatus::Done
+}
+
+async fn wait_to_settle(until: Option<Instant>) {
+    if let Some(until) = until {
+        sleep_until(until).await;
+    }
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -282,11 +307,23 @@ async fn run_step<T: Transport>(
             .type_text(text)
             .await
             .map_err(|error| outcome_unknown(step, error))?,
-        Step::Key { key: Key::Return, .. } => wda
-            .type_text("\n")
-            .await
-            .map_err(|error| outcome_unknown(step, error))?,
-        Step::Key { key: Key::Delete, .. } => wda
+        Step::Key {
+            key: Key::Return,
+            confirm,
+        } => {
+            if !confirm
+                && let Some(label) = wda.return_key_label().await?
+                && is_irreversible(&label)
+            {
+                return Err(StepError::NeedsConfirmation(label));
+            }
+            wda.type_text("\n")
+                .await
+                .map_err(|error| outcome_unknown(step, error))?;
+        }
+        Step::Key {
+            key: Key::Delete, ..
+        } => wda
             .type_text("\u{8}")
             .await
             .map_err(|error| outcome_unknown(step, error))?,
@@ -322,8 +359,8 @@ async fn tap<T: Transport>(
     target: &str,
     confirm: bool,
 ) -> Result<(), StepError> {
-    let element = match find_until(wda, target, TAP_FIND_LIMIT).await? {
-        Find::One(element) => element,
+    let found = match find_until(wda, target, TAP_FIND_LIMIT).await? {
+        Find::One(found) => found,
         Find::None => {
             return Err(StepError::Failed(format!(
                 "\"{target}\" not found within {} s",
@@ -337,24 +374,48 @@ async fn tap<T: Transport>(
             )));
         }
     };
-    if !confirm {
-        let label = wda.label(&element).await?;
-        let mut reported = if label.is_empty() { target } else { &label }.to_owned();
-        let mut irreversible = is_irreversible(target) || is_irreversible(&label);
-        if !irreversible && label.is_empty() {
-            let name = wda.name(&element).await?;
-            if is_irreversible(&name) {
-                irreversible = true;
-                reported = name;
-            }
-        }
-        if irreversible {
-            return Err(StepError::NeedsConfirmation(reported));
+    if found.matches > 1 {
+        let text = shown_text(&found);
+        if confirm || is_irreversible(target) || is_irreversible(&text) {
+            return Err(StepError::Abort(format!(
+                "{} identical targets \"{text}\"; use phone_tap with coordinates",
+                found.matches
+            )));
         }
     }
-    wda.click(&element)
+    if !confirm {
+        if is_irreversible(target) {
+            return Err(StepError::NeedsConfirmation(target.to_owned()));
+        }
+        let label = match found.label {
+            Some(label) => label,
+            None => wda.label(&found.id).await?,
+        };
+        if is_irreversible(&label) {
+            return Err(StepError::NeedsConfirmation(label));
+        }
+        if label.is_empty() {
+            let name = match found.name {
+                Some(name) => name,
+                None => wda.name(&found.id).await?,
+            };
+            if is_irreversible(&name) {
+                return Err(StepError::NeedsConfirmation(name));
+            }
+        }
+    }
+    wda.click(&found.id)
         .await
         .map_err(|error| outcome_unknown(step, error))
+}
+
+/// The label of a collapsed target, or its name when it has no label.
+fn shown_text(found: &Target) -> String {
+    match (&found.label, &found.name) {
+        (Some(label), _) if !label.is_empty() => label.clone(),
+        (_, Some(name)) => name.clone(),
+        (Some(_) | None, None) => String::new(),
+    }
 }
 
 /// Polls for `text` until it is on screen or `limit` has passed, returning `Find::None` then.
@@ -404,8 +465,12 @@ fn describe(step: &Step) -> String {
         Step::Tap { target, .. } => format!("tap \"{target}\""),
         // The text may be a secret, so only its length is recorded.
         Step::Type(text) => format!("type ({} characters)", text.chars().count()),
-        Step::Key { key: Key::Return, .. } => "key return".to_owned(),
-        Step::Key { key: Key::Delete, .. } => "key delete".to_owned(),
+        Step::Key {
+            key: Key::Return, ..
+        } => "key return".to_owned(),
+        Step::Key {
+            key: Key::Delete, ..
+        } => "key delete".to_owned(),
         Step::Home => "home".to_owned(),
         Step::Back => "back".to_owned(),
         Step::Swipe(direction) => format!("swipe {direction:?}").to_lowercase(),
@@ -429,7 +494,8 @@ fn way(step: &Step) -> &'static str {
     }
 }
 
-/// Whether the step changes what is on screen, so the phone needs time to settle after it.
+/// Whether the step changes what is on screen, so the phone needs time to settle after it and an
+/// interrupted run cannot tell whether it took effect.
 fn acts(step: &Step) -> bool {
     match step {
         Step::WaitFor { .. } | Step::Screenshot => false,
@@ -442,6 +508,23 @@ fn acts(step: &Step) -> bool {
         | Step::Home
         | Step::Back
         | Step::Swipe(_) => true,
+    }
+}
+
+/// Whether the step reads or touches the screen, so earlier actions must have settled first.
+fn needs_still(step: &Step) -> bool {
+    match step {
+        Step::Tap { .. }
+        | Step::Type(_)
+        | Step::Key { .. }
+        | Step::Swipe(_)
+        | Step::Back
+        | Step::Screenshot => true,
+        Step::OpenUrl(_)
+        | Step::Launch(_)
+        | Step::Terminate(_)
+        | Step::Home
+        | Step::WaitFor { .. } => false,
     }
 }
 

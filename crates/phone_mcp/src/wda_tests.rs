@@ -2,7 +2,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::test_util::ScriptedTransport;
-use crate::wda::{Find, HttpTransport, Wda, WdaError};
+use crate::wda::{Find, HttpTransport, Target, Wda, WdaError};
 
 fn element(id: &str) -> Value {
     json!({"ELEMENT": id, "element-6066-11e4-a52e-4f735466cecf": id})
@@ -10,6 +10,10 @@ fn element(id: &str) -> Value {
 
 fn ok(value: Value) -> Value {
     json!({ "value": value })
+}
+
+fn one(id: &str) -> Find {
+    Find::One(Target::single(id))
 }
 
 fn invalid_session() -> Value {
@@ -48,7 +52,7 @@ async fn joins_active_session_before_creating_one() {
     );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("General").await.unwrap(), Find::One("a".into()));
+    assert_eq!(wda.find("General").await.unwrap(), one("a"));
 
     let lines = wda.transport().request_lines();
     assert!(!lines.contains(&"POST /session".to_owned()));
@@ -155,7 +159,7 @@ async fn recreates_session_once_on_invalid_session_id() {
         );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("General").await.unwrap(), Find::One("a".into()));
+    assert_eq!(wda.find("General").await.unwrap(), one("a"));
     wda.transport().assert_drained();
 }
 
@@ -232,7 +236,7 @@ async fn contains_one_match_is_used() {
         );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("Gen").await.unwrap(), Find::One("a".into()));
+    assert_eq!(wda.find("Gen").await.unwrap(), one("a"));
     assert_eq!(
         wda.transport().requests().last().unwrap().body,
         Some(json!({
@@ -280,7 +284,15 @@ async fn contains_same_label_matches_are_one_target() {
         );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("Gen").await.unwrap(), Find::One("a".into()));
+    assert_eq!(
+        wda.find("Gen").await.unwrap(),
+        Find::One(Target {
+            id: "a".into(),
+            matches: 2,
+            label: Some("General".into()),
+            name: None,
+        })
+    );
     wda.transport().assert_drained();
 }
 
@@ -687,7 +699,7 @@ async fn settings_on_invalid_session_recreates_the_session() {
         );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("General").await.unwrap(), Find::One("a".into()));
+    assert_eq!(wda.find("General").await.unwrap(), one("a"));
     wda.transport().assert_drained();
 }
 
@@ -762,4 +774,105 @@ async fn error_bodies_are_capped_on_character_boundaries() {
         panic!("expected a malformed error");
     };
     assert_eq!(reason.chars().count(), 301);
+}
+
+fn two_matches(transport: &ScriptedTransport) {
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a"), element("b")])),
+    );
+}
+
+fn attribute(transport: &ScriptedTransport, id: &str, attribute: &str, value: &str) {
+    transport.expect(
+        Method::GET,
+        &format!("/session/s1/element/{id}/attribute/{attribute}"),
+        200,
+        ok(json!(value)),
+    );
+}
+
+#[tokio::test]
+async fn unlabelled_matches_are_compared_by_name() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    two_matches(&transport);
+    attribute(&transport, "a", "label", "");
+    attribute(&transport, "a", "name", "rowButton");
+    attribute(&transport, "b", "label", "");
+    attribute(&transport, "b", "name", "rowButton");
+    let wda = Wda::new(transport);
+
+    assert_eq!(
+        wda.find("rowButton").await.unwrap(),
+        Find::One(Target {
+            id: "a".into(),
+            matches: 2,
+            label: Some(String::new()),
+            name: Some("rowButton".into()),
+        })
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn matches_without_label_or_name_are_distinct() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    two_matches(&transport);
+    for id in ["a", "b"] {
+        attribute(&transport, id, "label", "");
+        attribute(&transport, id, "name", "");
+    }
+    let wda = Wda::new(transport);
+
+    assert_eq!(
+        wda.find("x").await.unwrap(),
+        Find::Ambiguous(vec!["<unlabelled>".into(), "<unlabelled>".into()])
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn return_key_label_queries_only_keyboard_buttons() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("k")])),
+    );
+    attribute(&transport, "k", "label", "send");
+    transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
+    let wda = Wda::new(transport);
+
+    assert_eq!(
+        wda.return_key_label().await.unwrap(),
+        Some("send".to_owned())
+    );
+    assert_eq!(wda.return_key_label().await.unwrap(), None);
+
+    let query = wda.transport().requests()[2].body.clone().unwrap();
+    assert_eq!(query["using"], "class chain");
+    let chain = query["value"].as_str().unwrap();
+    assert!(
+        chain.starts_with("**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`"),
+        "{chain}"
+    );
+    assert!(chain.contains("label ==[c] 'send'"), "{chain}");
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn unreachable_reasons_are_bounded() {
+    let long_url = format!("http://127.0.0.1:1/{}", "a".repeat(2000));
+    let wda = Wda::new(HttpTransport::new(&long_url));
+
+    let Err(WdaError::Unreachable(reason)) = wda.locked().await else {
+        panic!("expected unreachable");
+    };
+    assert!(reason.chars().count() <= 301, "{}", reason.len());
 }

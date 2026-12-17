@@ -39,7 +39,13 @@ fn words_inside_other_words_are_not() {
 
 #[test]
 fn signing_executing_and_rejecting_are_irreversible() {
-    for label in ["Sign", "Sign transaction", "Sign proposal", "Execute", "Reject"] {
+    for label in [
+        "Sign",
+        "Sign transaction",
+        "Sign proposal",
+        "Execute",
+        "Reject",
+    ] {
         assert!(is_irreversible(label), "{label}");
     }
 }

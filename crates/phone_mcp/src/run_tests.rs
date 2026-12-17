@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{RunRequest, RunResult, RunStatus, StepLog, run};
 use crate::capture::slug;
 use crate::guards::StuckReason;
-use crate::steps::Step;
+use crate::steps::{Key, Step};
 use crate::test_util::ScriptedTransport;
 use crate::wda::{Transport, Wda, WdaError};
 
@@ -42,7 +42,6 @@ fn request(steps: Vec<Step>) -> RunRequest {
     RunRequest {
         goal: "test goal".to_owned(),
         steps,
-        max_steps: 30,
         timeout: Duration::from_secs(120),
         include_text: false,
         full_screenshot: false,
@@ -315,7 +314,6 @@ async fn irreversible_tap_without_confirm_stops_first() {
     unlocked(&transport);
     join(&transport);
     find_one(&transport, "a");
-    label_of(&transport, "a", "Send");
     final_screenshot(&transport);
 
     let (result, wda) = run_simple(transport, vec![tap("Send")]).await;
@@ -330,24 +328,6 @@ async fn irreversible_tap_without_confirm_stops_first() {
             .request_lines()
             .iter()
             .any(|line| line.ends_with("/click"))
-    );
-    wda.transport().assert_drained();
-}
-
-#[tokio::test(start_paused = true)]
-async fn icon_only_button_with_irreversible_target_text_stops() {
-    let transport = ScriptedTransport::new();
-    unlocked(&transport);
-    join(&transport);
-    find_one(&transport, "a");
-    label_of(&transport, "a", "");
-    final_screenshot(&transport);
-
-    let (result, wda) = run_simple(transport, vec![tap("Send")]).await;
-
-    assert_eq!(
-        result.status,
-        RunStatus::NeedsConfirmation("Send".to_owned())
     );
     wda.transport().assert_drained();
 }
@@ -683,30 +663,24 @@ async fn whole_run_times_out_and_keeps_the_log() {
     assert!(result.steps[0].ok);
     assert_eq!(result.steps[1].step, "launch com.x");
     assert!(!result.steps[1].ok);
-    assert_eq!(result.steps[1].detail, "timed out");
+    assert_eq!(result.steps[1].detail, "timed out; outcome unknown");
     assert!(result.final_jpeg.is_none());
 }
 
 #[tokio::test(start_paused = true)]
-async fn too_many_steps_fails_before_acting() {
-    let transport = ScriptedTransport::new();
-    unlocked(&transport);
-    final_screenshot(&transport);
+async fn timeout_during_a_find_step_is_only_timed_out() {
+    let wda = Wda::new(HangsAfterHome);
     let dir = tempfile::tempdir().unwrap();
-    let mut req = request(vec![Step::Home, Step::Home, Step::Home]);
-    req.max_steps = 2;
+    let wait = Step::WaitFor {
+        text: "About".to_owned(),
+        timeout: Duration::from_secs(10),
+    };
+    let mut req = request(vec![Step::Home, wait]);
+    req.timeout = Duration::from_millis(500);
 
-    let (result, wda) = run_with(transport, req, dir.path()).await;
+    let result = run(&wda, req, SETTLE, dir.path()).await;
 
-    assert_eq!(
-        result.status,
-        RunStatus::Failed("too many steps: 3 > 2".to_owned())
-    );
-    assert!(result.steps.is_empty());
-    assert_eq!(
-        wda.transport().request_lines(),
-        ["GET /wda/locked", "GET /screenshot"]
-    );
+    assert_eq!(result.steps[1].detail, "timed out");
 }
 
 #[tokio::test(start_paused = true)]
@@ -812,13 +786,18 @@ async fn final_jpeg_is_downscaled_and_png_only_on_failure() {
 
     let transport = ScriptedTransport::new();
     unlocked(&transport);
+    for _ in 0..2 {
+        transport.expect(
+            Method::GET,
+            "/screenshot",
+            500,
+            json!({"value": {"error": "unknown error"}}),
+        );
+    }
     transport.expect(Method::GET, "/screenshot", 200, screenshot_body(&big));
-    let dir = tempfile::tempdir().unwrap();
-    let mut req = request(vec![Step::Home]);
-    req.max_steps = 0;
-    let (failed, _wda) = run_with(transport, req, dir.path()).await;
+    let (failed, _wda) = run_simple(transport, vec![Step::Screenshot]).await;
 
-    assert!(matches!(failed.status, RunStatus::Failed(_)));
+    assert!(matches!(failed.status, RunStatus::Stuck(_)));
     assert_eq!(failed.final_png.as_deref().unwrap(), big.as_slice());
 }
 
@@ -895,6 +874,227 @@ async fn text_only_when_asked() {
 
     assert_eq!(result.text.as_deref(), Some("Hello"));
     wda.transport().assert_drained();
+}
+
+fn two_found(transport: &ScriptedTransport, label: &str) {
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a"), element("b")])),
+    );
+    label_of(transport, "a", label);
+    label_of(transport, "b", label);
+}
+
+fn no_clicks(wda: &Wda<ScriptedTransport>) -> bool {
+    !wda.transport()
+        .request_lines()
+        .iter()
+        .any(|line| line.ends_with("/click"))
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_tap_on_identical_targets_fails_without_clicking() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    two_found(&transport, "Send");
+    final_screenshot(&transport);
+    let step = Step::Tap {
+        target: "Send".to_owned(),
+        confirm: true,
+    };
+
+    let (result, wda) = run_simple(transport, vec![step]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::Failed(
+            "2 identical targets \"Send\"; use phone_tap with coordinates".to_owned()
+        )
+    );
+    assert!(no_clicks(&wda));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn identical_targets_with_an_irreversible_label_fail_without_clicking() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    two_found(&transport, "Pay now");
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("Next")]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::Failed(
+            "2 identical targets \"Pay now\"; use phone_tap with coordinates".to_owned()
+        )
+    );
+    assert!(no_clicks(&wda));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn harmless_identical_targets_click_the_first_without_rereading() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    two_found(&transport, "General");
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        200,
+        ok(Value::Null),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("General")]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    wda.transport().assert_drained();
+}
+
+fn key_return(confirm: bool) -> Step {
+    Step::Key {
+        key: Key::Return,
+        confirm,
+    }
+}
+
+fn keyboard_return(transport: &ScriptedTransport, label: Option<&str>) {
+    match label {
+        Some(label) => {
+            find_one(transport, "k");
+            label_of(transport, "k", label);
+        }
+        None => {
+            transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
+        }
+    }
+}
+
+fn keys_pressed(wda: &Wda<ScriptedTransport>) -> usize {
+    wda.transport()
+        .request_lines()
+        .iter()
+        .filter(|line| line.ends_with("/wda/keys"))
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn return_key_labelled_send_needs_confirmation() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    keyboard_return(&transport, Some("Send"));
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![key_return(false)]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::NeedsConfirmation("Send".to_owned())
+    );
+    assert_eq!(keys_pressed(&wda), 0);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_return_key_and_no_keyboard_are_pressed() {
+    for label in [Some("return"), None] {
+        let transport = ScriptedTransport::new();
+        unlocked(&transport);
+        join(&transport);
+        keyboard_return(&transport, label);
+        transport.expect(Method::POST, "/session/s1/wda/keys", 200, ok(Value::Null));
+        final_screenshot(&transport);
+
+        let (result, wda) = run_simple(transport, vec![key_return(false)]).await;
+
+        assert_eq!(result.status, RunStatus::Done, "{label:?}");
+        wda.transport().assert_drained();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_return_is_pressed_without_the_lookup() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    transport.expect(Method::POST, "/session/s1/wda/keys", 200, ok(Value::Null));
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![key_return(true)]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn settle_waits_only_before_steps_that_need_a_still_screen() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/wda/apps/launch",
+        200,
+        ok(Value::Null),
+    );
+    transport.expect(Method::POST, "/wda/homescreen", 200, ok(Value::Null));
+    transport.expect(Method::GET, "/screenshot", 200, screenshot_body(&png(4, 4)));
+    final_screenshot(&transport);
+    let started = tokio::time::Instant::now();
+
+    let steps = vec![
+        Step::Launch("com.x".to_owned()),
+        Step::Home,
+        Step::Screenshot,
+    ];
+    let (result, wda) = run_simple(transport, steps).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(started.elapsed(), SETTLE);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn final_capture_waits_for_the_last_action_to_settle() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    transport.expect(Method::POST, "/wda/homescreen", 200, ok(Value::Null));
+    final_screenshot(&transport);
+    let started = tokio::time::Instant::now();
+
+    let (result, _wda) = run_simple(transport, vec![Step::Home]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(started.elapsed(), SETTLE);
+    assert_eq!(result.total_ms, 300);
+    assert!(result.capture_ms <= result.total_ms);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_steps_do_not_settle() {
+    let wda = Wda::new(EmptyPhone);
+    let dir = tempfile::tempdir().unwrap();
+    let started = tokio::time::Instant::now();
+    let steps = vec![Step::WaitFor {
+        text: "About".to_owned(),
+        timeout: Duration::from_secs(1),
+    }];
+
+    let result = run(&wda, request(steps), SETTLE, dir.path()).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::Stuck(StuckReason::SameStepFailedTwice)
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
 }
 
 #[test]
