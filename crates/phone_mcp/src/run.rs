@@ -12,6 +12,8 @@ use crate::steps::{Key, Step};
 use crate::wda::{Button, Find, Target, Transport, Wda, WdaError};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
+const STALE_TAP_ATTEMPTS: u32 = 3;
+const GESTURE_SETTLE: Duration = Duration::from_millis(450);
 const TAP_FIND_LIMIT: Duration = Duration::from_secs(5);
 const FINAL_CAPTURE_LIMIT: Duration = Duration::from_secs(10);
 
@@ -102,7 +104,9 @@ impl From<WdaError> for StepError {
             WdaError::SessionLost => Self::Abort(
                 "WebDriverAgent session lost: it kept rejecting a fresh session".to_owned(),
             ),
-            WdaError::Http { .. } | WdaError::Malformed(_) => Self::Failed(error.to_string()),
+            WdaError::Http { .. } | WdaError::Malformed(_) | WdaError::StaleElement => {
+                Self::Failed(error.to_string())
+            }
         }
     }
 }
@@ -241,7 +245,7 @@ async fn drive<T: Transport>(
                 Ok(()) => {
                     recorder.steps.push(log);
                     if acts(step) {
-                        recorder.settle_until = Some(Instant::now() + settle);
+                        recorder.settle_until = Some(Instant::now() + settle_after(step, settle));
                     }
                     break;
                 }
@@ -356,60 +360,109 @@ async fn run_step<T: Transport>(
     Ok(())
 }
 
+enum TapError {
+    /// The element left the screen before WDA could act on it; nothing was tapped.
+    Stale,
+    Step(StepError),
+}
+
+impl<E: Into<StepError>> From<E> for TapError {
+    fn from(error: E) -> Self {
+        Self::Step(error.into())
+    }
+}
+
+/// Taps `target`, finding it again when it leaves the screen before the tap lands.
 async fn tap<T: Transport>(
     wda: &Wda<T>,
     step: &Step,
     target: &str,
     confirm: bool,
 ) -> Result<(), StepError> {
-    let found = match find_until(wda, target, TAP_FIND_LIMIT).await? {
+    for attempt in 1..=STALE_TAP_ATTEMPTS {
+        match tap_once(wda, step, target, confirm).await {
+            Ok(()) => return Ok(()),
+            Err(TapError::Step(error)) => return Err(error),
+            Err(TapError::Stale) if attempt < STALE_TAP_ATTEMPTS => sleep(POLL_INTERVAL).await,
+            Err(TapError::Stale) => {}
+        }
+    }
+    Err(StepError::Failed(format!(
+        "\"{target}\" kept leaving the screen; it was not tapped"
+    )))
+}
+
+fn stale_or<T>(result: Result<T, WdaError>) -> Result<T, TapError> {
+    match result {
+        Err(WdaError::StaleElement) => Err(TapError::Stale),
+        other => Ok(other?),
+    }
+}
+
+async fn tap_once<T: Transport>(
+    wda: &Wda<T>,
+    step: &Step,
+    target: &str,
+    confirm: bool,
+) -> Result<(), TapError> {
+    let mut found = match find_until(wda, target, TAP_FIND_LIMIT).await? {
         Find::One(found) => found,
         Find::None => {
             return Err(StepError::Failed(format!(
                 "\"{target}\" not found within {} s",
                 TAP_FIND_LIMIT.as_secs()
-            )));
+            ))
+            .into());
         }
         Find::Ambiguous(labels) => {
             return Err(StepError::Abort(format!(
                 "ambiguous target \"{target}\": {}",
                 labels.join(", ")
-            )));
+            ))
+            .into());
         }
     };
     if found.matches > 1 {
         let text = shown_text(&found);
         if confirm || is_irreversible(target) || is_irreversible(&text) {
-            return Err(StepError::Abort(format!(
-                "{} identical targets \"{text}\"; use phone_tap with coordinates",
-                found.matches
-            )));
+            match stale_or(wda.single_control(&found.ids).await)? {
+                Some(container) => found.id = container,
+                None => {
+                    return Err(StepError::Abort(format!(
+                        "{} identical targets \"{text}\"; use phone_tap with coordinates",
+                        found.matches
+                    ))
+                    .into());
+                }
+            }
         }
     }
     if !confirm {
         if is_irreversible(target) {
-            return Err(StepError::NeedsConfirmation(target.to_owned()));
+            return Err(StepError::NeedsConfirmation(target.to_owned()).into());
         }
         let label = match found.label {
             Some(label) => label,
-            None => wda.label(&found.id).await?,
+            None => stale_or(wda.label(&found.id).await)?,
         };
         if is_irreversible(&label) {
-            return Err(StepError::NeedsConfirmation(label));
+            return Err(StepError::NeedsConfirmation(label).into());
         }
         if label.is_empty() {
             let name = match found.name {
                 Some(name) => name,
-                None => wda.name(&found.id).await?,
+                None => stale_or(wda.name(&found.id).await)?,
             };
             if is_irreversible(&name) {
-                return Err(StepError::NeedsConfirmation(name));
+                return Err(StepError::NeedsConfirmation(name).into());
             }
         }
     }
-    wda.click(&found.id)
-        .await
-        .map_err(|error| outcome_unknown(step, error))
+    match wda.click(&found.id).await {
+        Ok(()) => Ok(()),
+        Err(WdaError::StaleElement) => Err(TapError::Stale),
+        Err(error) => Err(TapError::Step(outcome_unknown(step, error))),
+    }
 }
 
 /// The label of a collapsed target, or its name when it has no label.
@@ -430,9 +483,10 @@ async fn find_until<T: Transport>(
 ) -> Result<Find, StepError> {
     let started = Instant::now();
     loop {
-        match wda.find(text).await? {
-            Find::None => {}
-            found @ (Find::One(_) | Find::Ambiguous(_)) => return Ok(found),
+        match wda.find(text).await {
+            Ok(Find::None) | Err(WdaError::StaleElement) => {}
+            Err(error) => return Err(error.into()),
+            Ok(found @ (Find::One(_) | Find::Ambiguous(_))) => return Ok(found),
         }
         let remaining = limit.saturating_sub(started.elapsed());
         if remaining.is_zero() {
@@ -511,6 +565,23 @@ fn acts(step: &Step) -> bool {
         | Step::Home
         | Step::Back
         | Step::Swipe(_) => true,
+    }
+}
+
+/// How long the screen needs after `step` before it can be read. A back or swipe gesture keeps
+/// animating after the finger lifts, and WDA stalls for seconds on a find made mid-transition.
+fn settle_after(step: &Step, settle: Duration) -> Duration {
+    match step {
+        Step::Back | Step::Swipe(_) => settle.max(GESTURE_SETTLE),
+        Step::OpenUrl(_)
+        | Step::Launch(_)
+        | Step::Terminate(_)
+        | Step::Tap { .. }
+        | Step::Type(_)
+        | Step::Key { .. }
+        | Step::Home
+        | Step::WaitFor { .. }
+        | Step::Screenshot => settle,
     }
 }
 

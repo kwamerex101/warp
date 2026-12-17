@@ -214,6 +214,7 @@ async fn label_match_is_one_query_and_reads_no_label() {
         wda.find("General").await.unwrap(),
         Find::One(Target {
             id: "a".into(),
+            ids: vec!["a".into()],
             matches: 1,
             label: Some("General".into()),
             name: None,
@@ -255,6 +256,7 @@ async fn several_label_matches_collapse_without_reading_labels() {
         wda.find("General").await.unwrap(),
         Find::One(Target {
             id: "a".into(),
+            ids: vec!["a".into(), "b".into()],
             matches: 2,
             label: Some("General".into()),
             name: None,
@@ -375,6 +377,7 @@ async fn contains_same_label_matches_are_one_target() {
         wda.find("Gen").await.unwrap(),
         Find::One(Target {
             id: "a".into(),
+            ids: vec!["a".into(), "b".into()],
             matches: 2,
             label: Some("General".into()),
             name: None,
@@ -495,6 +498,39 @@ async fn other_http_errors_surface() {
 }
 
 #[tokio::test]
+async fn stale_element_on_click_is_its_own_error() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        404,
+        json!({"value": {"error": "stale element reference", "message": "gone"}}),
+    );
+    let wda = Wda::new(transport);
+
+    assert!(matches!(wda.click("a").await, Err(WdaError::StaleElement)));
+}
+
+#[tokio::test]
+async fn other_404_errors_stay_http() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        404,
+        json!({"value": {"error": "no such element"}}),
+    );
+    let wda = Wda::new(transport);
+
+    assert!(matches!(
+        wda.click("a").await,
+        Err(WdaError::Http { status: 404, .. })
+    ));
+}
+
+#[tokio::test]
 async fn status_and_locked_need_no_session() {
     let transport = ScriptedTransport::new();
     transport
@@ -605,10 +641,16 @@ async fn swipe_up_drags_through_the_middle_of_the_screen() {
     assert_eq!(body["toY"], 160.0);
 }
 
-#[tokio::test]
-async fn back_drags_from_the_left_edge() {
-    let transport = ScriptedTransport::new();
-    join_s1(&transport);
+fn back_buttons(transport: &ScriptedTransport, ids: &[&str]) {
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(Value::Array(ids.iter().map(|id| element(id)).collect())),
+    );
+}
+
+fn expect_edge_drag(transport: &ScriptedTransport) {
     transport
         .expect(
             Method::GET,
@@ -622,10 +664,9 @@ async fn back_drags_from_the_left_edge() {
             200,
             ok(Value::Null),
         );
-    let wda = Wda::new(transport);
+}
 
-    wda.back().await.unwrap();
-
+fn assert_edge_drag(wda: &Wda<ScriptedTransport>) {
     let body = wda
         .transport()
         .requests()
@@ -638,6 +679,146 @@ async fn back_drags_from_the_left_edge() {
     assert_eq!(body["fromY"], 400.0);
     assert_eq!(body["toX"], 240.0);
     assert_eq!(body["toY"], 400.0);
+}
+
+#[tokio::test]
+async fn back_clicks_the_only_back_button() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    back_buttons(&transport, &["b"]);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/b/click",
+        200,
+        ok(Value::Null),
+    );
+    let wda = Wda::new(transport);
+
+    wda.back().await.unwrap();
+
+    let requests = wda.transport().requests();
+    assert_eq!(
+        requests[requests.len() - 2].body,
+        Some(json!({"using": "predicate string", "value": "name == 'BackButton'"}))
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.path.ends_with("dragfromtoforduration"))
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn back_drags_from_the_left_edge_without_a_back_button() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    back_buttons(&transport, &[]);
+    expect_edge_drag(&transport);
+    let wda = Wda::new(transport);
+
+    wda.back().await.unwrap();
+
+    assert_edge_drag(&wda);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn back_drags_when_several_back_buttons_match() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    back_buttons(&transport, &["b", "c"]);
+    expect_edge_drag(&transport);
+    let wda = Wda::new(transport);
+
+    wda.back().await.unwrap();
+
+    assert_edge_drag(&wda);
+    assert!(
+        wda.transport()
+            .request_lines()
+            .iter()
+            .all(|line| !line.ends_with("/click"))
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn back_drags_when_the_back_button_goes_stale() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    back_buttons(&transport, &["b"]);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/b/click",
+        404,
+        json!({"value": {"error": "stale element reference", "message": "gone"}}),
+    );
+    expect_edge_drag(&transport);
+    let wda = Wda::new(transport);
+
+    wda.back().await.unwrap();
+
+    assert_edge_drag(&wda);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn back_returns_other_click_errors() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    back_buttons(&transport, &["b"]);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/b/click",
+        500,
+        json!({"value": {"error": "unknown error", "message": "boom"}}),
+    );
+    let wda = Wda::new(transport);
+
+    assert!(matches!(
+        wda.back().await,
+        Err(WdaError::Http { status: 500, .. })
+    ));
+    wda.transport().assert_drained();
+}
+
+fn rect_body(transport: &ScriptedTransport, id: &str, x: f64, y: f64, width: f64, height: f64) {
+    transport.expect(
+        Method::GET,
+        &format!("/session/s1/element/{id}/rect"),
+        200,
+        ok(json!({"x": x, "y": y, "width": width, "height": height})),
+    );
+}
+
+#[tokio::test]
+async fn single_control_picks_the_container_of_nested_rects() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    rect_body(&transport, "text", 36.0, 300.0, 200.0, 20.0);
+    rect_body(&transport, "button", 20.0, 290.0, 362.0, 50.0);
+    let wda = Wda::new(transport);
+
+    let ids = ["text".to_owned(), "button".to_owned()];
+    assert_eq!(
+        wda.single_control(&ids).await.unwrap(),
+        Some("button".to_owned())
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn single_control_rejects_disjoint_rects() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    rect_body(&transport, "a", 20.0, 100.0, 150.0, 50.0);
+    rect_body(&transport, "b", 200.0, 100.0, 150.0, 50.0);
+    let wda = Wda::new(transport);
+
+    let ids = ["a".to_owned(), "b".to_owned()];
+    assert_eq!(wda.single_control(&ids).await.unwrap(), None);
+    wda.transport().assert_drained();
 }
 
 #[tokio::test]
@@ -707,6 +888,58 @@ async fn source_text_lists_visible_labels() {
     let wda = Wda::new(transport);
 
     assert_eq!(wda.source_text().await.unwrap(), "General\nBack");
+}
+
+async fn source_text_of(tree: Value) -> String {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport.expect(Method::GET, "/session/s1/source?format=json", 200, ok(tree));
+    Wda::new(transport).source_text().await.unwrap()
+}
+
+fn row(label: &str, y: i64, visible: &str) -> Value {
+    json!({
+        "type": "Button", "label": label, "isVisible": visible,
+        "rect": {"x": 20, "y": y, "width": 362, "height": 50},
+        "children": [{
+            "type": "StaticText", "label": label, "isVisible": visible,
+            "rect": {"x": 36, "y": y + 11, "width": 91, "height": 28}, "children": []
+        }]
+    })
+}
+
+fn screen(children: Vec<Value>) -> Value {
+    json!({
+        "type": "Application", "isVisible": "1",
+        "rect": {"x": 0, "y": 0, "width": 466, "height": 678},
+        "children": children
+    })
+}
+
+#[tokio::test]
+async fn source_text_lists_onscreen_rows_reported_invisible() {
+    let tree = screen(vec![row("AirDrop", 173, "0"), row("Wi-Fi", 240, "0")]);
+
+    assert_eq!(source_text_of(tree).await, "AirDrop\nWi-Fi");
+}
+
+#[tokio::test]
+async fn source_text_filters_invisible_rows_by_rect() {
+    let tree = screen(vec![
+        row("Software Update", -44, "0"),
+        row("Offscreen", 900, "0"),
+    ]);
+
+    assert_eq!(source_text_of(tree).await, "Software Update");
+}
+
+#[tokio::test]
+async fn source_text_lists_visible_nodes_without_rect() {
+    let tree = screen(vec![json!({
+        "type": "StaticText", "label": "No rect", "isVisible": "1", "children": []
+    })]);
+
+    assert_eq!(source_text_of(tree).await, "No rect");
 }
 
 #[tokio::test]
@@ -907,6 +1140,7 @@ async fn unlabelled_matches_are_compared_by_name() {
         wda.find("rowButton").await.unwrap(),
         Find::One(Target {
             id: "a".into(),
+            ids: vec!["a".into(), "b".into()],
             matches: 2,
             label: Some(String::new()),
             name: Some("rowButton".into()),

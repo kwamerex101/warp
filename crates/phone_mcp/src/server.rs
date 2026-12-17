@@ -24,20 +24,26 @@ const DEFAULT_MAX_STEPS: usize = 30;
 const DEFAULT_TIMEOUT_S: u64 = 120;
 
 const INSTRUCTIONS: &str = "Drives a real iPhone through WebDriverAgent. For a check or a UI \
-    review, use phone_run with a list of steps written from the app's code, not by exploring. \
-    The other tools do one action each.";
+    review, call phone_run directly with a list of steps written from the app's code, not by \
+    exploring. phone_run checks the phone itself and answers needs_setup when WebDriverAgent is \
+    down or the phone is locked; use phone_status only to diagnose a failure. The other tools \
+    do one action each.";
 
 const PHONE_RUN_DESCRIPTION: &str = "Run a list of steps on the phone in one call and report how \
     it went. Write the steps from the app's code, naming the exact labels on screen, and start \
-    from open_url or terminate then launch so the starting screen is known. Use one phone_run \
-    per check. Add {\"screenshot\": true} after each screen for a UI review; the paths are \
-    returned. Steps: {\"open_url\": url}, {\"launch\": bundle_id}, {\"terminate\": bundle_id}, \
+    from open_url or terminate then launch so the starting screen is known. You can skip those \
+    when the previous phone_run left the app on the screen this check starts from; each launch \
+    costs about a second. Put the whole check in one phone_run rather than several calls. Add \
+    {\"screenshot\": true} after each screen for a UI review; the paths are returned. Steps: \
+    {\"open_url\": url}, {\"launch\": bundle_id}, {\"terminate\": bundle_id}, \
     {\"tap\": text}, {\"type\": text}, {\"key\": \"return\" or \"delete\"}, {\"home\": true}, \
     {\"back\": true}, {\"swipe\": \"up\"/\"down\"/\"left\"/\"right\"}, {\"wait_for\": text, \
     \"timeout_s\": n}, {\"screenshot\": true}. Taps and return keys that look irreversible (send, \
-    delete, pay) stop with needs_confirmation unless the step has \"confirm\": true; set it only when the user \
-    asked for that action. The result is JSON with status (done, stuck, failed, needs_setup, \
-    needs_confirmation) and a final screenshot.";
+    delete, pay) stop with needs_confirmation unless the step has \"confirm\": true; set it \
+    only when the user asked for that action. The result is JSON with status (done, stuck, \
+    failed, needs_setup, needs_confirmation) and a final screenshot. Read the JSON status first, and look at the \
+    attached screenshot only when the status is not done or the check is about how the screen \
+    looks.";
 
 /// An MCP server that drives an iPhone.
 #[derive(Clone)]
@@ -220,7 +226,9 @@ impl PhoneMcpServer {
 
     #[tool(
         description = "Report whether WebDriverAgent is reachable and ready, its session id, and \
-                       whether the phone is locked. Never fails when the phone is unreachable.",
+                       whether the phone is locked. Never fails when the phone is unreachable. \
+                       phone_run already does this check, so call phone_status only to \
+                       diagnose.",
         annotations(read_only_hint = true)
     )]
     async fn phone_status(&self) -> Result<CallToolResult, ErrorData> {
