@@ -1,6 +1,11 @@
 //! A Model Context Protocol server that lets an external agent harness drive an iPhone through
 //! WebDriverAgent.
 
+#[allow(
+    dead_code,
+    reason = "the run loop that consumes the guards lands in a later task"
+)]
+mod guards;
 mod server;
 mod stdio;
 #[allow(
