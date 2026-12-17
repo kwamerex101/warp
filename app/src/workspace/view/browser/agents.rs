@@ -207,41 +207,95 @@ async fn run_command(
     })
 }
 
+/// Claude's user-scope entry for a server, as `~/.claude.json` records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RegisteredServer {
+    command: String,
+    args: Vec<String>,
+}
+
 /// What `connect_agents` does with Claude's entry for a server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ClaudeEntry {
     Add,
     Keep,
-    /// Remove and add again, because the entry runs another copy of this app.
-    Replace,
+    /// Remove and add again, because the entry, held here, runs another copy of this app.
+    Replace(RegisteredServer),
 }
 
-/// Decides from whether Claude has an entry and the command it registered, `None` when that
-/// command couldn't be read.
+/// Decides from whether Claude has an entry and what it registered, `None` when that couldn't be
+/// read.
 fn claude_entry_action(
     spec: &McpServerSpec,
     already_added: bool,
-    registered_command: Option<&str>,
+    registered: Option<RegisteredServer>,
 ) -> ClaudeEntry {
     if !already_added {
         return ClaudeEntry::Add;
     }
     // Only an absolute path names a particular copy of the app; a command such as `npx` resolves
     // through PATH, so a differently spelled entry for it still works.
-    match registered_command {
-        Some(command) if Path::new(&spec.command).is_absolute() && command != spec.command => {
-            ClaudeEntry::Replace
+    match registered {
+        Some(registered)
+            if Path::new(&spec.command).is_absolute() && registered.command != spec.command =>
+        {
+            ClaudeEntry::Replace(registered)
         }
         Some(_) | None => ClaudeEntry::Keep,
     }
 }
 
-/// The command of the user-scope entry `name` in the text of `~/.claude.json`.
-fn claude_registered_command(config: &str, name: &str) -> Option<String> {
+/// The user-scope entry `name` in the text of `~/.claude.json`, `None` when it is missing or
+/// its command or args aren't strings.
+fn claude_registered_server(config: &str, name: &str) -> Option<RegisteredServer> {
     let config: Value = serde_json::from_str(config).ok()?;
-    config["mcpServers"][name]["command"]
-        .as_str()
-        .map(str::to_owned)
+    let server = &config["mcpServers"][name];
+    let command = server["command"].as_str()?.to_owned();
+    let args = match &server["args"] {
+        Value::Null => Vec::new(),
+        Value::Array(args) => args
+            .iter()
+            .map(|arg| arg.as_str().map(str::to_owned))
+            .collect::<Option<_>>()?,
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => return None,
+    };
+    Some(RegisteredServer { command, args })
+}
+
+fn claude_add_args(name: &str, command: &str, args: &[String]) -> Vec<String> {
+    let mut trailing = vec!["--".to_owned(), command.to_owned()];
+    trailing.extend(args.iter().cloned());
+    claude_args(&["add"], name, &trailing)
+}
+
+/// Replaces Claude's entry `previous` with `spec` through `run_claude`, which runs `claude` with
+/// the given arguments. If the new entry can't be added, `previous` is added back so the user
+/// keeps a working entry, and the error says whether that worked.
+async fn replace_claude_entry<F, Fut>(
+    mut run_claude: F,
+    spec: &McpServerSpec,
+    previous: &RegisteredServer,
+) -> Result<&'static str, String>
+where
+    F: FnMut(Vec<String>) -> Fut,
+    Fut: Future<Output = Result<&'static str, String>>,
+{
+    run_claude(claude_args(&["remove"], spec.name, &[])).await?;
+    let Err(error) = run_claude(claude_add_args(spec.name, &spec.command, &spec.args)).await else {
+        return Ok(CLAUDE_NAME);
+    };
+    match run_claude(claude_add_args(
+        spec.name,
+        &previous.command,
+        &previous.args,
+    ))
+    .await
+    {
+        Ok(_) => Err(format!("{error}; the previous entry was restored")),
+        Err(restore_error) => Err(format!(
+            "{error}; restoring the previous entry also failed: {restore_error}"
+        )),
+    }
 }
 
 fn claude_config_path() -> Option<PathBuf> {
@@ -252,10 +306,10 @@ fn claude_config_path() -> Option<PathBuf> {
         .map(|dir| dir.join(".claude.json"))
 }
 
-fn read_claude_registered_command(name: &str) -> Option<String> {
+fn read_claude_registered_server(name: &str) -> Option<RegisteredServer> {
     let path = claude_config_path()?;
     let config = std::fs::read_to_string(path).ok()?;
-    claude_registered_command(&config, name)
+    claude_registered_server(&config, name)
 }
 
 fn claude_args(subcommand: &[&str], name: &str, trailing: &[String]) -> Vec<String> {
@@ -312,24 +366,21 @@ pub async fn connect_agents(
             .await
             .is_ok_and(|result| result.success);
         let registered = if already_added {
-            read_claude_registered_command(spec.name)
+            read_claude_registered_server(spec.name)
         } else {
             None
         };
-        let mut trailing = vec!["--".to_owned(), spec.command.clone()];
-        trailing.extend(spec.args.iter().cloned());
-        let add = claude_args(&["add"], spec.name, &trailing);
-        // A working entry is kept rather than re-added, since removing it first would lose it if
-        // `add` then failed. One pointing at another copy of the app is stale, so it is replaced.
-        let result = match claude_entry_action(spec, already_added, registered.as_deref()) {
+        // A working entry is kept rather than re-added. One pointing at another copy of the app
+        // is stale, so it is replaced.
+        let result = match claude_entry_action(spec, already_added, registered) {
             ClaudeEntry::Keep => Ok(CLAUDE_NAME),
-            ClaudeEntry::Add => run_claude(program, add, interactive_path.clone()).await,
-            ClaudeEntry::Replace => {
-                let remove = claude_args(&["remove"], spec.name, &[]);
-                match run_claude(program.clone(), remove, interactive_path.clone()).await {
-                    Ok(_) => run_claude(program, add, interactive_path.clone()).await,
-                    Err(error) => Err(error),
-                }
+            ClaudeEntry::Add => {
+                let add = claude_add_args(spec.name, &spec.command, &spec.args);
+                run_claude(program, add, interactive_path.clone()).await
+            }
+            ClaudeEntry::Replace(previous) => {
+                let run = |args| run_claude(program.clone(), args, interactive_path.clone());
+                replace_claude_entry(run, spec, &previous).await
             }
         };
         results.push(result);

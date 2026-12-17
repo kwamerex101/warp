@@ -247,6 +247,13 @@ fn phone_spec(command: &str) -> McpServerSpec {
     }
 }
 
+fn registered(command: &str) -> RegisteredServer {
+    RegisteredServer {
+        command: command.to_owned(),
+        args: vec!["phone-mcp".to_owned()],
+    }
+}
+
 #[test]
 fn claude_entry_is_added_when_missing() {
     assert_eq!(
@@ -258,7 +265,7 @@ fn claude_entry_is_added_when_missing() {
 #[test]
 fn claude_entry_with_the_same_command_is_kept() {
     assert_eq!(
-        claude_entry_action(&phone_spec("/bin/lt"), true, Some("/bin/lt")),
+        claude_entry_action(&phone_spec("/bin/lt"), true, Some(registered("/bin/lt"))),
         ClaudeEntry::Keep
     );
 }
@@ -266,8 +273,8 @@ fn claude_entry_with_the_same_command_is_kept() {
 #[test]
 fn claude_entry_with_another_absolute_command_is_replaced() {
     assert_eq!(
-        claude_entry_action(&phone_spec("/new/lt"), true, Some("/old/lt")),
-        ClaudeEntry::Replace
+        claude_entry_action(&phone_spec("/new/lt"), true, Some(registered("/old/lt"))),
+        ClaudeEntry::Replace(registered("/old/lt"))
     );
 }
 
@@ -282,29 +289,123 @@ fn claude_entry_whose_command_cannot_be_read_is_kept() {
 #[test]
 fn browser_entry_is_kept_whatever_it_runs() {
     assert_eq!(
-        claude_entry_action(&browser_spec(), true, Some("/usr/local/bin/npx")),
+        claude_entry_action(
+            &browser_spec(),
+            true,
+            Some(registered("/usr/local/bin/npx"))
+        ),
         ClaudeEntry::Keep
     );
 }
 
 #[test]
-fn registered_command_is_read_from_claude_json() {
+fn registered_server_is_read_from_claude_json() {
     let config = r#"{"mcpServers": {"lazy-terminal-phone": {"type": "stdio", "command": "/old/lt", "args": ["phone-mcp"]}}}"#;
     assert_eq!(
-        claude_registered_command(config, "lazy-terminal-phone").as_deref(),
-        Some("/old/lt")
-    );
-    assert_eq!(claude_registered_command(config, "other"), None);
-    assert_eq!(claude_registered_command("{}", "lazy-terminal-phone"), None);
-    assert_eq!(
-        claude_registered_command("not json", "lazy-terminal-phone"),
-        None
+        claude_registered_server(config, "lazy-terminal-phone"),
+        Some(registered("/old/lt"))
     );
     assert_eq!(
-        claude_registered_command(
-            r#"{"mcpServers": {"lazy-terminal-phone": {"command": 5}}}"#,
+        claude_registered_server(
+            r#"{"mcpServers": {"lazy-terminal-phone": {"command": "/old/lt"}}}"#,
             "lazy-terminal-phone"
         ),
+        Some(RegisteredServer {
+            command: "/old/lt".to_owned(),
+            args: Vec::new(),
+        })
+    );
+    assert_eq!(claude_registered_server(config, "other"), None);
+    assert_eq!(claude_registered_server("{}", "lazy-terminal-phone"), None);
+    assert_eq!(
+        claude_registered_server("not json", "lazy-terminal-phone"),
         None
+    );
+    for entry in [
+        r#"{"command": 5}"#,
+        r#"{"command": "/old/lt", "args": "phone-mcp"}"#,
+        r#"{"command": "/old/lt", "args": [5]}"#,
+    ] {
+        let config = format!(r#"{{"mcpServers": {{"lazy-terminal-phone": {entry}}}}}"#);
+        assert_eq!(
+            claude_registered_server(&config, "lazy-terminal-phone"),
+            None,
+            "{entry}"
+        );
+    }
+}
+
+/// Runs `replace_claude_entry` against a fake `claude` that answers each call in turn, and
+/// returns the result with the argument lists it was called with.
+fn replace_with(
+    answers: Vec<Result<&'static str, String>>,
+) -> (Result<&'static str, String>, Vec<Vec<String>>) {
+    let mut answers = std::collections::VecDeque::from(answers);
+    let mut calls = Vec::new();
+    let result = futures::executor::block_on(replace_claude_entry(
+        |args| {
+            calls.push(args);
+            std::future::ready(answers.pop_front().expect("an unexpected claude call"))
+        },
+        &phone_spec("/new/lt"),
+        &registered("/old/lt"),
+    ));
+    assert!(answers.is_empty(), "claude calls left unmade: {answers:?}");
+    (result, calls)
+}
+
+fn add_args(command: &str) -> Vec<String> {
+    claude_args(
+        &["add"],
+        "lazy-terminal-phone",
+        &["--", command, "phone-mcp"].map(str::to_owned),
+    )
+}
+
+fn remove_args() -> Vec<String> {
+    claude_args(&["remove"], "lazy-terminal-phone", &[])
+}
+
+#[test]
+fn replace_removes_then_adds_the_new_command() {
+    let (result, calls) = replace_with(vec![Ok(CLAUDE_NAME), Ok(CLAUDE_NAME)]);
+    assert_eq!(result, Ok(CLAUDE_NAME));
+    assert_eq!(calls, [remove_args(), add_args("/new/lt")]);
+}
+
+#[test]
+fn failed_remove_stops_before_adding() {
+    let (result, calls) = replace_with(vec![Err("no remove".to_owned())]);
+    assert_eq!(result, Err("no remove".to_owned()));
+    assert_eq!(calls, [remove_args()]);
+}
+
+#[test]
+fn failed_add_restores_the_previous_entry() {
+    let (result, calls) = replace_with(vec![
+        Ok(CLAUDE_NAME),
+        Err("add broke".to_owned()),
+        Ok(CLAUDE_NAME),
+    ]);
+    assert_eq!(
+        result,
+        Err("add broke; the previous entry was restored".to_owned())
+    );
+    assert_eq!(
+        calls,
+        [remove_args(), add_args("/new/lt"), add_args("/old/lt")]
+    );
+}
+
+#[test]
+fn failed_restore_is_reported() {
+    let (result, _calls) = replace_with(vec![
+        Ok(CLAUDE_NAME),
+        Err("add broke".to_owned()),
+        Err("restore broke".to_owned()),
+    ]);
+    assert_eq!(
+        result,
+        Err("add broke; restoring the previous entry also failed: restore broke".to_owned())
     );
 }
