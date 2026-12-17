@@ -10,7 +10,7 @@ license.workspace = true
 anyhow.workspace = true
 log.workspace = true
 rmcp.workspace = true
-tokio = { workspace = true, features = ["io-std", "macros", "rt", "signal"] }
+tokio = { workspace = true, features = ["fs", "io-std", "macros", "rt", "signal"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
