@@ -734,3 +734,32 @@ async fn queued_transport_error_surfaces() {
 
     assert!(matches!(wda.locked().await, Err(WdaError::Unreachable(reason)) if reason == "down"));
 }
+
+#[tokio::test]
+async fn error_bodies_are_capped_on_character_boundaries() {
+    let transport = ScriptedTransport::new();
+    transport
+        .expect(
+            Method::GET,
+            "/wda/locked",
+            500,
+            json!({"m": "é".repeat(2000)}),
+        )
+        .expect(
+            Method::GET,
+            "/wda/locked",
+            200,
+            json!({"value": "é".repeat(2000)}),
+        );
+    let wda = Wda::new(transport);
+
+    let Err(WdaError::Http { body, .. }) = wda.locked().await else {
+        panic!("expected an HTTP error");
+    };
+    assert_eq!(body.chars().count(), 301);
+    assert!(body.ends_with('…'));
+    let Err(WdaError::Malformed(reason)) = wda.locked().await else {
+        panic!("expected a malformed error");
+    };
+    assert_eq!(reason.chars().count(), 301);
+}

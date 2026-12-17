@@ -415,3 +415,38 @@ async fn wda_http_errors_are_truncated_tool_errors() {
     assert!(text(&result).chars().count() < 400, "{}", text(&result));
     assert!(text(&result).ends_with('…'));
 }
+
+#[tokio::test]
+async fn phone_run_bounds_long_wda_error_bodies() {
+    let harness = connect().await;
+    unlocked(&harness.transport);
+    harness.transport.expect(
+        Method::POST,
+        "/wda/homescreen",
+        500,
+        json!({"value": {"message": "x".repeat(2000)}}),
+    );
+    harness
+        .transport
+        .expect(Method::GET, "/screenshot", 200, screenshot_body());
+
+    let result = call(
+        &harness.client,
+        "phone_run",
+        json!({"goal": "home", "steps": [{"home": true}]}),
+    )
+    .await
+    .unwrap();
+
+    let report: Value = serde_json::from_str(text(&result)).unwrap();
+    assert_eq!(report["status"], "failed");
+    assert!(report["reason"].as_str().unwrap().chars().count() < 500);
+    assert!(
+        report["steps"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count()
+            < 500
+    );
+}

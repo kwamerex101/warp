@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const W3C_ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
+const MAX_ERROR_TEXT_CHARS: usize = 300;
 const MAX_LABELS_CHECKED: usize = 5;
 const TAP_HOLD_MS: u64 = 50;
 const SWIPE_SECONDS: f64 = 0.3;
@@ -522,13 +523,21 @@ fn ensure_success(status: u16, body: &Value) -> Result<(), WdaError> {
     } else {
         Err(WdaError::Http {
             status,
-            body: body.to_string(),
+            body: bounded(&body.to_string()),
         })
     }
 }
 
+/// Cuts WDA-supplied text short, so an error body can't flood the agent.
+fn bounded(text: &str) -> String {
+    match text.char_indices().nth(MAX_ERROR_TEXT_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
 fn malformed(body: &Value) -> WdaError {
-    WdaError::Malformed(format!("unexpected response: {body}"))
+    WdaError::Malformed(bounded(&format!("unexpected response: {body}")))
 }
 
 fn is_visible(node: &Value) -> bool {

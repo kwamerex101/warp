@@ -23,7 +23,6 @@ use crate::{PhoneMcpConfig, SERVER_NAME};
 
 const DEFAULT_MAX_STEPS: usize = 30;
 const DEFAULT_TIMEOUT_S: u64 = 120;
-const MAX_ERROR_BODY_CHARS: usize = 300;
 
 const INSTRUCTIONS: &str = "Drives a real iPhone through WebDriverAgent. For a check or a UI \
     review, use phone_run with a list of steps written from the app's code, not by exploring. \
@@ -75,7 +74,7 @@ impl PhoneMcpServer {
         let _phone = self.phone.lock().await;
         Ok(match action.await {
             Ok(()) => text_result("ok"),
-            Err(error) => error_result(error_message(&error)),
+            Err(error) => error_result(error.to_string()),
         })
     }
 }
@@ -90,25 +89,6 @@ fn error_result(message: impl Into<String>) -> CallToolResult {
 
 fn jpeg_block(jpeg: &[u8]) -> ContentBlock {
     ContentBlock::image(STANDARD.encode(jpeg), "image/jpeg")
-}
-
-/// The error as shown to the agent, with a long WDA response body cut short.
-fn error_message(error: &WdaError) -> String {
-    match error {
-        WdaError::Http { status, body } => {
-            let mut message = format!("WebDriverAgent returned HTTP {status}: ");
-            if body.chars().count() > MAX_ERROR_BODY_CHARS {
-                message.extend(body.chars().take(MAX_ERROR_BODY_CHARS));
-                message.push('…');
-            } else {
-                message.push_str(body);
-            }
-            message
-        }
-        WdaError::Unreachable(_) | WdaError::Malformed(_) | WdaError::SessionLost => {
-            error.to_string()
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -244,12 +224,12 @@ impl PhoneMcpServer {
                 report["session_id"] = json!(status.session_id);
                 match self.wda.locked().await {
                     Ok(locked) => report["locked"] = json!(locked),
-                    Err(error) => report["error"] = json!(error_message(&error)),
+                    Err(error) => report["error"] = json!(error.to_string()),
                 }
             }
             Err(error) => {
                 report["reachable"] = json!(!matches!(error, WdaError::Unreachable(_)));
-                report["error"] = json!(error_message(&error));
+                report["error"] = json!(error.to_string());
             }
         }
         Ok(text_result(report.to_string()))
@@ -263,7 +243,7 @@ impl PhoneMcpServer {
         let _phone = self.phone.lock().await;
         let png = match self.wda.screenshot_png().await {
             Ok(png) => png,
-            Err(error) => return Ok(error_result(error_message(&error))),
+            Err(error) => return Ok(error_result(error.to_string())),
         };
         Ok(match to_jpeg(&png) {
             Ok(jpeg) => CallToolResult::success(vec![jpeg_block(&jpeg)]),
@@ -285,7 +265,7 @@ impl PhoneMcpServer {
             Ok(Find::One(_)) => text_result("found"),
             Ok(Find::None) => text_result("not found"),
             Ok(Find::Ambiguous(labels)) => text_result(format!("ambiguous: {}", labels.join(", "))),
-            Err(error) => error_result(error_message(&error)),
+            Err(error) => error_result(error.to_string()),
         })
     }
 
