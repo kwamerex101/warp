@@ -3,24 +3,12 @@
 
 mod capture;
 mod guards;
-#[allow(
-    dead_code,
-    reason = "the tool layer that calls the run loop lands in a later task"
-)]
 mod run;
 mod server;
 mod stdio;
-#[allow(
-    dead_code,
-    reason = "the tool layer that parses wire steps lands in a later task"
-)]
 mod steps;
 #[cfg(test)]
 mod test_util;
-#[allow(
-    dead_code,
-    reason = "the tool layer that consumes the client lands in later tasks"
-)]
 mod wda;
 
 use std::path::PathBuf;

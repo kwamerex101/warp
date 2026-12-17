@@ -1,0 +1,37 @@
+{
+  "server": "lazy-terminal-phone",
+  "tools": {
+    "phone_find": {
+      "arguments": ["text"],
+      "required": ["text"]
+    },
+    "phone_home": {
+      "arguments": [],
+      "required": []
+    },
+    "phone_open_url": {
+      "arguments": ["url"],
+      "required": ["url"]
+    },
+    "phone_run": {
+      "arguments": ["full_screenshot", "goal", "include_text", "max_steps", "steps", "timeout_s"],
+      "required": ["goal", "steps"]
+    },
+    "phone_screenshot": {
+      "arguments": [],
+      "required": []
+    },
+    "phone_status": {
+      "arguments": [],
+      "required": []
+    },
+    "phone_tap": {
+      "arguments": ["x", "y"],
+      "required": ["x", "y"]
+    },
+    "phone_type": {
+      "arguments": ["text"],
+      "required": ["text"]
+    }
+  }
+}

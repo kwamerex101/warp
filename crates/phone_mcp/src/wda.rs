@@ -1,6 +1,7 @@
 //! A client for WebDriverAgent's HTTP API.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -55,6 +56,18 @@ pub(crate) trait Transport: Send + Sync {
         path: &str,
         body: Option<Value>,
     ) -> Result<(u16, Value), WdaError>;
+}
+
+#[async_trait]
+impl<T: Transport + ?Sized> Transport for Arc<T> {
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), WdaError> {
+        (**self).request(method, path, body).await
+    }
 }
 
 pub(crate) struct HttpTransport {
