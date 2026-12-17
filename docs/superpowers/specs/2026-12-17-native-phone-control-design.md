@@ -1,6 +1,6 @@
 # Native phone control in Lazy Terminal (WebDriverAgent, local run loop)
 
-Status: draft, 2026-12-17. Not approved yet.
+Status: approved by the user, 2026-12-17. Review fixes folded in the same day.
 
 ## Intent
 
@@ -140,30 +140,44 @@ Session settings applied once per session (from iMirror's measurements): idle an
 
 ### The run loop
 
-Input from the agent: `goal`, optional `steps`, optional `max_steps` (default 30) and `timeout_s`
-(default 120). `steps` is a list of typed actions: `{"open": "Settings"}`, `{"open_url":
-"bmoni://dev/wallet"}`, `{"tap": "Log in"}` (a target described in words), `{"type": "hello"}`,
+Input from the agent: `goal` (a label for the log and the screen map), `steps`, optional `max_steps`
+(default 30) and `timeout_s` (default 120). `steps` is a list of typed actions: `{"open": "Settings"}`,
+`{"open_url": "bmoni://dev/wallet"}`, `{"launch": "com.example.app"}`, `{"terminate":
+"com.example.app"}`, `{"tap": "Log in"}` (a target described in words), `{"type": "hello"}`,
 `{"key": "return"}`, `{"home": true}`, `{"back": true}`, `{"swipe": "up"}`,
-`{"wait_for": "Welcome"}`, or `{"do": "free text"}` for the planner to interpret.
+`{"wait_for": "Welcome"}`, `{"screenshot": true}` (one per screen for a UI review). Any step may
+carry `"confirm": true` (see the irreversible-action stop).
 
-1. No `steps`: a local planner model writes them from the goal and the current frame. A known flow in
-   the screen map is replayed instead when one matches.
+1. The steps run in order. Where the screen map already knows a step's screen and target, the step is
+   replayed.
 2. For each step, the fastest way that works:
    1. **Replay**: the screen map knows this screen and this target. Tap the stored element, no model.
-   2. **Rules**: open, open_url, home, back, type, key, swipe. No model.
-   3. **WDA find**: a predicate on label, name or value (about 0.43 s), exact.
+   2. **Rules**: open, open_url, launch, terminate, home, back, type, key, swipe. No model.
+   3. **WDA find**: exact label, name or value first, then a case-insensitive contains match (about
+      0.43 s). Several distinct matches: the step fails with the candidates listed and nothing is
+      tapped. Matches sharing one label count as one target.
    4. **OCR** on the settled stream frame (tens of ms).
-   5. **Local vision model** returns a point or "not on screen".
+   5. **Local vision model** returns a point or "not on screen" (phase 4, fallback only).
    6. Nothing found: the step fails.
-3. After each action: wait for the stream to settle and check the frame changed.
-4. No-progress guard: the same step failing twice, or 3 steps with no frame change, ends the run with
-   `stuck`.
-5. At the end, the planner model checks the goal shows as reached. With agent-given `steps` and no
-   planner, the run ends `done` after the last step and the agent checks the screenshot.
+3. After each action: wait for the stream to settle, capped at about 700 ms. A screen still moving at
+   the cap (spinner, video) counts as `moving`, not as a failure, and the next step's find decides.
+4. No-progress guards, each ending the run with `stuck` and saying which fired: the same step failing
+   twice; 3 steps with no frame change; taps on the same place 3 times; bouncing between two screens
+   (A, B, A, B).
+5. **Irreversible actions stop first.** A step whose target reads as send, pay, transfer, confirm,
+   delete or sign out (and their equivalents in the app's language) ends the run with
+   `needs_confirmation` unless the agent's step carries `"confirm": true`. This matters for a wallet
+   app.
+6. With agent-given `steps` the run ends `done` after the last step and the agent judges the result.
 
-Output: `status` (`done`, `stuck`, `failed`, `needs_setup`), the step log (step, way used, time), and
-a final screenshot. A locked phone ends the run at once with `needs_setup`; the loop never stores or
-types a passcode. The loop never retries a whole run by itself.
+Output: `status` (`done`, `stuck`, `failed`, `needs_setup`, `needs_confirmation`), the step log (step,
+way used, time), the visible text on the final screen, and a downscaled JPEG of it (full-size PNG only
+on failure, or when the agent asks). A locked phone ends the run at once with `needs_setup`; the loop
+never stores or types a passcode. The loop never retries a whole run by itself.
+
+Rebuilding the app is the agent's job (hot reload or `flutter run`, outside the loop). The loop's part
+is making the next check start clean: `terminate` and `launch` steps, and a debug deep link straight
+to a logged-in test state.
 
 ### Using the fact that it is the user's own app
 
@@ -175,11 +189,14 @@ types a passcode. The loop never retries a whole run by itself.
 
 ### Training data and screen map
 
-- After each step, in the background (never blocking the run): the frame before, the step, the way it
-  was found, the point tapped, the frame after, success, and the full UI tree (read off the hot path).
-  Stored locally under Lazy Terminal's data folder, one folder per run.
-- The screen map: screens identified by a fingerprint of the tree, edges are the taps between them.
-  Built from runs, used for replay, invalidated when a replayed step fails.
+- After each step (cheap, no WDA calls): the frame before, the step, the way it was found, the point
+  tapped, the frame after, and success. Stored locally under Lazy Terminal's data folder, one folder
+  per run.
+- The full UI tree (3.2 s) is read only at the end of a run or when a step fails. WDA serves one
+  request at a time, so a tree read during the run would delay the next tap by 3.2 s.
+- The screen map: screens identified from the frame (a perceptual hash plus the set of OCR'd text),
+  never from the tree. Edges are the taps between screens. Built from runs, used for replay,
+  invalidated when a replayed step fails.
 - The tree gives exact element boxes, so each screenshot becomes many labeled examples without hand
   labeling.
 
@@ -188,15 +205,20 @@ types a passcode. The loop never retries a whole run by itself.
 - Run in a separate local MLX server process, called over loopback, so a crash never takes down Lazy
   Terminal and models can be swapped.
 - Locator: a permissively licensed vision grounding model, chosen by measuring tap accuracy and speed
-  on the user's own screens (target under 0.5 s per locate).
-- Planner: a small local instruct model, skipped when the agent passes typed `steps`.
+  on the user's own screens (target under 0.5 s per locate). A fallback only: typed steps and exact
+  finds keep models off the main path, which is where OpenDive's 1 to 3 s comes from.
+- No planner in the first version. The calling agent reads the app's code and writes better steps
+  than a small model would, so `{"do": ...}` free-text steps wait until runs show a need.
 - Downloaded on first use with the user's consent, never bundled.
+- If a model is trained later, it is one small action model trained on captured runs, not a planner
+  plus a separate locator.
 
 ### How agents call it
 
-Like the browser panel's `warposs-browser` (`app/src/workspace/view/browser/agents.rs`), Lazy Terminal
-registers an MCP server in Claude Code's and Codex's settings: a subcommand of the Lazy Terminal
-binary that talks to the running app over loopback with a per-launch token. Tools:
+Lazy Terminal registers an MCP server in Claude Code's and Codex's settings, reusing the registration
+code the browser panel uses (`app/src/workspace/view/browser/agents.rs`, which today only registers
+an outside `npx chrome-devtools-mcp`). The server itself is new work: a subcommand of the Lazy
+Terminal binary that talks to the running app over loopback with a per-launch token. Tools:
 
 - `phone_run(goal, steps?, max_steps?, timeout_s?)`: the loop. The main tool.
 - `phone_screenshot()`, `phone_find(text)`, `phone_tap(x, y)`, `phone_type(text)`, `phone_home()`,
@@ -205,17 +227,24 @@ binary that talks to the running app over loopback with a per-launch token. Tool
 
 ### Phases
 
-1. **WDA ownership**: bring-up, single session, health and restart, MJPEG stream with raised fps,
-   single-action tools, panel showing status and the latest frame, and every fix in "Fixing the flaky
-   connection". Exit: 200 single actions over 30 minutes with no session loss and no manual restart;
-   a killed `runwda` or forward comes back on its own within 10 s.
-2. **Run loop**: typed steps, rules, WDA finds, OCR, settle and progress checks, step log, data
-   capture, screen map and replay. Exit: the user's test tasks run end to end, faster than the same
-   tasks through iMirror today (both timed).
-3. **Local models**: planner and locator, picked by measurement.
-4. **Live video in the panel** from the MJPEG stream.
-5. **Fine-tune** the locator on the captured data (LoRA in MLX), kept only if it beats the general
-   model on the test tasks.
+Ordered so speed arrives first and hardening second:
+
+1. **Thin `phone_run`**: the MCP server, typed steps, rules, WDA finds, settle cap, no-progress
+   guards, irreversible-action stop, JPEG + text result. Talks to a WDA that is already running
+   (brought up by go-ios as today). Exit: the user's test tasks run end to end through `phone_run`.
+2. **WDA ownership**: bring-up, single session, health and restart, and every fix in "Fixing the
+   flaky connection". Exit: 200 single actions over 30 minutes with no session loss and no manual
+   restart; a killed `runwda` or forward comes back on its own within 10 s.
+3. **Stream, capture and replay**: MJPEG with raised fps for settle checks, OCR, data capture, screen
+   map and replay. Exit: the test tasks run faster than the same tasks through iMirror's batch
+   (both timed).
+4. **Live video in the panel** from the MJPEG stream, and the local locator model as a fallback.
+5. **Fine-tune** a small action model on the captured runs (LoRA in MLX), kept only if it beats the
+   general model on the test tasks.
+
+The baseline to beat is no longer one agent turn per tap: since 2026-12-17 iMirror's MCP runs whole
+checks in one `run_sequence` call (`open_url`, `launch_app`, `screenshot` steps, contains matching)
+and shares an auto-started WDA across sessions (phone_screen_mirror PRs #52 and #53).
 
 ## Decided by the user
 
@@ -227,8 +256,10 @@ binary that talks to the running app over loopback with a per-launch token. Tool
 ## Calls made by the designer (open to correction)
 
 - iPhone over USB from a Mac, one phone, first. Simulator later through the same WDA code.
-- Typed `steps` format; agent-given steps skip the planner.
-- Full tree reads only in the background, for capture and the screen map.
+- Typed `steps` format; no planner in the first version.
+- Full tree reads only at run end or on failure; screens fingerprinted from frames.
+- Folded in from the 2026-12-17 design review (Fable): settle cap, more no-progress guards, the
+  irreversible-action stop, JPEG + text results, the phase order, and dropping the planner.
 - Data capture on by default, stored locally.
 - Defaults: 30 max steps, 120 s timeout, stop after the same step fails twice.
 
