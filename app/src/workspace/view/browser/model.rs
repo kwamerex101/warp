@@ -350,7 +350,7 @@ fn agent_names(results: &[Result<&'static str, String>]) -> (Vec<&'static str>, 
     (done, failed)
 }
 
-fn agents_toast(
+pub(crate) fn agents_toast(
     results: &[Result<&'static str, String>],
     success: impl FnOnce(&str) -> String,
     failure: &str,
@@ -889,7 +889,7 @@ impl BrowserModel {
     pub fn connect_agents(&mut self, ctx: &mut ModelContext<Self>) {
         let path = interactive_path(ctx);
         ctx.spawn(
-            async move { agents::connect_agents(path.await).await },
+            async move { agents::connect_agents(&agents::browser_spec(), path.await).await },
             |me, results, ctx| {
                 ctx.emit(BrowserEvent::Toast(connect_toast(&results)));
                 me.refresh_agent_status(ctx);
@@ -900,7 +900,7 @@ impl BrowserModel {
     pub fn disconnect_agents(&mut self, ctx: &mut ModelContext<Self>) {
         let path = interactive_path(ctx);
         ctx.spawn(
-            async move { agents::disconnect_agents(path.await).await },
+            async move { agents::disconnect_agents(&agents::browser_spec(), path.await).await },
             |me, results, ctx| {
                 ctx.emit(BrowserEvent::Toast(disconnect_toast(&results)));
                 me.refresh_agent_status(ctx);
@@ -911,7 +911,7 @@ impl BrowserModel {
     fn refresh_agent_status(&mut self, ctx: &mut ModelContext<Self>) {
         let path = interactive_path(ctx);
         ctx.spawn(
-            async move { agents::agent_status(path.await).await },
+            async move { agents::agent_status(&agents::browser_spec(), path.await).await },
             |me, status, ctx| {
                 me.agent_status = Some(status);
                 ctx.emit(BrowserEvent::Changed);

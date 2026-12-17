@@ -1,4 +1,4 @@
-//! Adds and removes the browser tool in Claude Code's and Codex's settings.
+//! Adds and removes an MCP server in Claude Code's and Codex's settings.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,12 +10,26 @@ use warpui::r#async::Timer;
 
 use crate::settings_view::cli_agent_versions::resolve_program;
 
-pub const MCP_NAME: &str = "warposs-browser";
-
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const CLAUDE_NAME: &str = "Claude Code";
 const CODEX_NAME: &str = "Codex";
 const BACKUP_FILE_NAME: &str = "config.toml.bak-warposs";
+
+/// An MCP server to register: the command an agent runs to start it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerSpec {
+    pub name: &'static str,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+pub fn browser_spec() -> McpServerSpec {
+    McpServerSpec {
+        name: "warposs-browser",
+        command: "npx".to_owned(),
+        args: mcp_args(),
+    }
+}
 
 pub fn mcp_args() -> Vec<String> {
     vec![
@@ -38,8 +52,8 @@ fn parse_config(existing: &str) -> Result<DocumentMut, String> {
         .map_err(|error| format!("Couldn't parse Codex config: {error}"))
 }
 
-/// Adds or updates `[mcp_servers.warposs-browser]`, leaving the rest of the file as written.
-pub fn codex_config_with_server(existing: &str) -> Result<String, String> {
+/// Adds or updates `[mcp_servers.<name>]`, leaving the rest of the file as written.
+pub fn codex_config_with_server(existing: &str, spec: &McpServerSpec) -> Result<String, String> {
     let mut doc = parse_config(existing)?;
     let servers = match doc
         .entry("mcp_servers")
@@ -54,29 +68,35 @@ pub fn codex_config_with_server(existing: &str) -> Result<String, String> {
         None => return Err("Codex config has an mcp_servers entry that isn't a table".to_owned()),
     };
     let server = match servers
-        .entry(MCP_NAME)
+        .entry(spec.name)
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_mut()
     {
         Some(server) => server,
         None => {
             return Err(format!(
-                "Codex config has a {MCP_NAME} entry that isn't a table"
+                "Codex config has a {} entry that isn't a table",
+                spec.name
             ));
         }
     };
-    server["command"] = value("npx");
-    server["args"] = value(mcp_args().into_iter().collect::<toml_edit::Array>());
+    server["command"] = value(spec.command.as_str());
+    server["args"] = value(
+        spec.args
+            .iter()
+            .map(String::as_str)
+            .collect::<toml_edit::Array>(),
+    );
     Ok(doc.to_string())
 }
 
-/// Removes only `[mcp_servers.warposs-browser]`.
-pub fn codex_config_without_server(existing: &str) -> Result<String, String> {
+/// Removes only `[mcp_servers.<name>]`.
+pub fn codex_config_without_server(existing: &str, spec: &McpServerSpec) -> Result<String, String> {
     let mut doc = parse_config(existing)?;
     let removed = doc
         .get_mut("mcp_servers")
         .and_then(Item::as_table_like_mut)
-        .and_then(|servers| servers.remove(MCP_NAME))
+        .and_then(|servers| servers.remove(spec.name))
         .is_some();
     if removed {
         Ok(doc.to_string())
@@ -85,11 +105,11 @@ pub fn codex_config_without_server(existing: &str) -> Result<String, String> {
     }
 }
 
-pub fn codex_has_server(existing: &str) -> bool {
+pub fn codex_has_server(existing: &str, spec: &McpServerSpec) -> bool {
     existing.parse::<DocumentMut>().is_ok_and(|doc| {
         doc.get("mcp_servers")
             .and_then(Item::as_table_like)
-            .is_some_and(|servers| servers.contains_key(MCP_NAME))
+            .is_some_and(|servers| servers.contains_key(spec.name))
     })
 }
 
@@ -186,10 +206,10 @@ async fn run_command(
     })
 }
 
-fn claude_args(subcommand: &[&str], trailing: &[String]) -> Vec<String> {
+fn claude_args(subcommand: &[&str], name: &str, trailing: &[String]) -> Vec<String> {
     let mut args = vec!["mcp".to_owned()];
     args.extend(subcommand.iter().map(|arg| (*arg).to_owned()));
-    args.extend(["--scope".to_owned(), "user".to_owned(), MCP_NAME.to_owned()]);
+    args.extend(["--scope".to_owned(), "user".to_owned(), name.to_owned()]);
     args.extend(trailing.iter().cloned());
     args
 }
@@ -209,10 +229,10 @@ async fn run_claude(
     }
 }
 
-pub async fn agent_status(interactive_path: Option<String>) -> AgentStatus {
+pub async fn agent_status(spec: &McpServerSpec, interactive_path: Option<String>) -> AgentStatus {
     let claude = match resolve_program("claude", interactive_path.clone()) {
         Some(program) => {
-            let args = ["mcp", "get", MCP_NAME].map(str::to_owned);
+            let args = ["mcp", "get", spec.name].map(str::to_owned);
             Some(
                 run_command(program, &args, interactive_path.clone())
                     .await
@@ -224,44 +244,52 @@ pub async fn agent_status(interactive_path: Option<String>) -> AgentStatus {
     let codex = resolve_program("codex", interactive_path).map(|_| {
         codex_config_path()
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .is_some_and(|contents| codex_has_server(&contents))
+            .is_some_and(|contents| codex_has_server(&contents, spec))
     });
     AgentStatus { claude, codex }
 }
 
-pub async fn connect_agents(interactive_path: Option<String>) -> Vec<Result<&'static str, String>> {
+pub async fn connect_agents(
+    spec: &McpServerSpec,
+    interactive_path: Option<String>,
+) -> Vec<Result<&'static str, String>> {
     let mut results = Vec::new();
     if let Some(program) = resolve_program("claude", interactive_path.clone()) {
         // An existing entry is kept as is: removing it first would lose it if `add` then failed.
-        let get = ["mcp", "get", MCP_NAME].map(str::to_owned);
+        let get = ["mcp", "get", spec.name].map(str::to_owned);
         let already_added = run_command(program.clone(), &get, interactive_path.clone())
             .await
             .is_ok_and(|result| result.success);
         if already_added {
             results.push(Ok(CLAUDE_NAME));
         } else {
-            let mut trailing = vec!["--".to_owned(), "npx".to_owned()];
-            trailing.extend(mcp_args());
-            let add = claude_args(&["add"], &trailing);
+            let mut trailing = vec!["--".to_owned(), spec.command.clone()];
+            trailing.extend(spec.args.iter().cloned());
+            let add = claude_args(&["add"], spec.name, &trailing);
             results.push(run_claude(program, add, interactive_path.clone()).await);
         }
     }
     if resolve_program("codex", interactive_path).is_some() {
-        results.push(update_codex(codex_config_with_server));
+        results.push(update_codex(|existing| {
+            codex_config_with_server(existing, spec)
+        }));
     }
     results
 }
 
 pub async fn disconnect_agents(
+    spec: &McpServerSpec,
     interactive_path: Option<String>,
 ) -> Vec<Result<&'static str, String>> {
     let mut results = Vec::new();
     if let Some(program) = resolve_program("claude", interactive_path.clone()) {
-        let remove = claude_args(&["remove"], &[]);
+        let remove = claude_args(&["remove"], spec.name, &[]);
         results.push(run_claude(program, remove, interactive_path.clone()).await);
     }
     if resolve_program("codex", interactive_path).is_some() {
-        results.push(update_codex(codex_config_without_server));
+        results.push(update_codex(|existing| {
+            codex_config_without_server(existing, spec)
+        }));
     }
     results
 }

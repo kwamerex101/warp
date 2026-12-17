@@ -183,6 +183,7 @@ use super::hoa_onboarding::{
 use super::lightbox_view::{LightboxParams, LightboxView, LightboxViewEvent};
 use super::native_modal::{NativeModal, NativeModalEvent};
 use super::one_time_modal_model::OneTimeModalEvent;
+use super::phone_agents;
 use super::rewind_confirmation_dialog::{
     RewindConfirmationDialog, RewindConfirmationEvent, RewindDialogSource,
 };
@@ -10105,6 +10106,48 @@ impl Workspace {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (action, ctx);
+    }
+
+    /// Registers or unregisters the phone tools with Claude Code and Codex, then reports the
+    /// outcome in a toast.
+    fn run_phone_command(&mut self, connect: bool, ctx: &mut ViewContext<Self>) {
+        if !FeatureFlag::NativePhone.is_enabled() {
+            return;
+        }
+        let Some(spec) = phone_agents::phone_spec() else {
+            self.show_workspace_toast(
+                DismissibleToast::error(phone_agents::NOT_FOUND_TOAST.to_owned()),
+                ctx,
+            );
+            return;
+        };
+        #[cfg(feature = "local_tty")]
+        let path = crate::terminal::local_shell::LocalShellState::interactive_path_env_var(ctx);
+        #[cfg(not(feature = "local_tty"))]
+        let path = futures::FutureExt::boxed(futures::future::ready(None));
+        ctx.spawn(
+            async move {
+                let path = path.await;
+                if connect {
+                    phone_agents::connect_toast(&browser::agents::connect_agents(&spec, path).await)
+                } else {
+                    phone_agents::disconnect_toast(
+                        &browser::agents::disconnect_agents(&spec, path).await,
+                    )
+                }
+            },
+            |me, message, ctx| me.show_workspace_toast(DismissibleToast::default(message), ctx),
+        );
+    }
+
+    fn show_workspace_toast(
+        &mut self,
+        toast: DismissibleToast<WorkspaceAction>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.toast_stack.update(ctx, |toast_stack, ctx| {
+            toast_stack.add_ephemeral_toast(toast, ctx);
+        });
     }
 
     /// Puts a screenshot from the iMirror or browser panel on the clipboard and pastes it into the
@@ -25557,6 +25600,8 @@ impl TypedActionView for Workspace {
             BrowserConnectAgents | BrowserDisconnectAgents | BrowserStop => {
                 self.run_browser_command(action, ctx);
             }
+            PhoneConnectAgents => self.run_phone_command(true, ctx),
+            PhoneDisconnectAgents => self.run_phone_command(false, ctx),
             ToggleSessionHistory => {
                 let opening = !self.current_workspace_state.is_session_history_open;
                 self.set_session_history_open(opening, ctx);
