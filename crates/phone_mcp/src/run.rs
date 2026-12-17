@@ -88,8 +88,8 @@ pub(crate) struct RunResult {
 }
 
 enum StepError {
-    /// The run cannot continue: WebDriverAgent is gone.
-    Fatal(String),
+    /// The run ends at once with no retry: WebDriverAgent is gone, or the target is ambiguous.
+    Abort(String),
     Failed(String),
     NeedsConfirmation(String),
 }
@@ -97,8 +97,8 @@ enum StepError {
 impl From<WdaError> for StepError {
     fn from(error: WdaError) -> Self {
         match error {
-            WdaError::Unreachable(_) => Self::Fatal(error.to_string()),
-            WdaError::SessionLost => Self::Fatal(
+            WdaError::Unreachable(_) => Self::Abort(error.to_string()),
+            WdaError::SessionLost => Self::Abort(
                 "WebDriverAgent session lost: it kept rejecting a fresh session".to_owned(),
             ),
             WdaError::Http { .. } | WdaError::Malformed(_) => Self::Failed(error.to_string()),
@@ -167,7 +167,7 @@ async fn drive<T: Transport>(
         Ok(false) => {}
         Err(error) => {
             return match StepError::from(error) {
-                StepError::Fatal(message) | StepError::Failed(message) => {
+                StepError::Abort(message) | StepError::Failed(message) => {
                     RunStatus::Failed(message)
                 }
                 StepError::NeedsConfirmation(label) => RunStatus::NeedsConfirmation(label),
@@ -210,7 +210,7 @@ async fn drive<T: Transport>(
                     recorder.steps.push(log);
                     return RunStatus::NeedsConfirmation(label);
                 }
-                Err(StepError::Fatal(message)) => {
+                Err(StepError::Abort(message)) => {
                     log.detail.clone_from(&message);
                     recorder.steps.push(log);
                     return RunStatus::Failed(message);
@@ -269,8 +269,8 @@ async fn tap<T: Transport>(wda: &Wda<T>, target: &str, confirm: bool) -> Result<
             )));
         }
         Find::Ambiguous(labels) => {
-            return Err(StepError::Failed(format!(
-                "\"{target}\" matches several elements: {}",
+            return Err(StepError::Abort(format!(
+                "ambiguous target \"{target}\": {}",
                 labels.join(", ")
             )));
         }

@@ -222,27 +222,25 @@ async fn ambiguous_tap_fails_without_clicking() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    for _ in 0..2 {
-        transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
-        transport.expect(
-            Method::POST,
-            "/session/s1/elements",
-            200,
-            ok(json!([element("a"), element("b")])),
-        );
-        label_of(&transport, "a", "Row 1");
-        label_of(&transport, "b", "Row 2");
-    }
+    transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a"), element("b")])),
+    );
+    label_of(&transport, "a", "Row 1");
+    label_of(&transport, "b", "Row 2");
     final_screenshot(&transport);
 
     let (result, wda) = run_simple(transport, vec![tap("Row")]).await;
 
     assert_eq!(
         result.status,
-        RunStatus::Stuck(StuckReason::SameStepFailedTwice)
+        RunStatus::Failed("ambiguous target \"Row\": Row 1, Row 2".to_owned())
     );
-    assert!(result.steps[0].detail.contains("Row 1"));
-    assert!(result.steps[0].detail.contains("Row 2"));
+    assert_eq!(result.steps.len(), 1);
+    assert!(result.steps[0].detail.contains("Row 1, Row 2"));
     assert!(
         !wda.transport()
             .request_lines()
