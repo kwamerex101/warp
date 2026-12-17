@@ -524,6 +524,125 @@ async fn failed_confirmed_click_is_not_retried() {
     wda.transport().assert_drained();
 }
 
+fn stale_click(transport: &ScriptedTransport) {
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        404,
+        json!({"value": {"error": "stale element reference", "message": "gone"}}),
+    );
+}
+
+fn click_count(wda: &Wda<ScriptedTransport>) -> usize {
+    wda.transport()
+        .request_lines()
+        .iter()
+        .filter(|line| line.ends_with("/click"))
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_click_finds_the_target_again() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    find_one(&transport, "a");
+    stale_click(&transport);
+    find_one(&transport, "a");
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        200,
+        ok(Value::Null),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("General")]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(click_count(&wda), 2);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn click_that_stays_stale_fails_without_aborting() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    // The run loop repeats a failed step once before calling the run stuck.
+    for _ in 0..6 {
+        find_one(&transport, "a");
+        stale_click(&transport);
+    }
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("General")]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::Stuck(StuckReason::SameStepFailedTwice)
+    );
+    let details: Vec<_> = result.steps.iter().map(|log| log.detail.as_str()).collect();
+    assert_eq!(
+        details,
+        ["\"General\" kept leaving the screen; it was not tapped"; 2]
+    );
+    assert_eq!(click_count(&wda), 6);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_label_read_finds_the_target_again() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    find_one_by_name(&transport, "a");
+    transport.expect(
+        Method::GET,
+        "/session/s1/element/a/attribute/label",
+        404,
+        json!({"value": {"error": "stale element reference"}}),
+    );
+    find_one(&transport, "a");
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        200,
+        ok(Value::Null),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("General")]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(click_count(&wda), 1);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_treats_a_stale_find_as_not_found_yet() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        404,
+        json!({"value": {"error": "stale element reference"}}),
+    );
+    find_one(&transport, "a");
+    final_screenshot(&transport);
+    let step = Step::WaitFor {
+        text: "About".to_owned(),
+        timeout: Duration::from_secs(10),
+    };
+
+    let (result, wda) = run_simple(transport, vec![step]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    wda.transport().assert_drained();
+}
+
 #[tokio::test(start_paused = true)]
 async fn empty_label_with_irreversible_name_stops() {
     let transport = ScriptedTransport::new();
@@ -1229,6 +1348,35 @@ async fn settle_waits_only_before_steps_that_need_a_still_screen() {
 
     assert_eq!(result.status, RunStatus::Done);
     assert_eq!(started.elapsed(), SETTLE);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn back_waits_for_the_transition_before_the_next_read() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    transport
+        .expect(
+            Method::GET,
+            "/session/s1/window/size",
+            200,
+            ok(json!({"width": 400, "height": 800})),
+        )
+        .expect(
+            Method::POST,
+            "/session/s1/wda/dragfromtoforduration",
+            200,
+            ok(Value::Null),
+        );
+    transport.expect(Method::GET, "/screenshot", 200, screenshot_body(&png(4, 4)));
+    final_screenshot(&transport);
+    let started = tokio::time::Instant::now();
+
+    let (result, wda) = run_simple(transport, vec![Step::Back, Step::Screenshot]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(started.elapsed(), Duration::from_millis(450));
     wda.transport().assert_drained();
 }
 

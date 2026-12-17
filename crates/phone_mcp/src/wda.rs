@@ -45,6 +45,8 @@ pub(crate) enum WdaError {
     Malformed(String),
     /// The session id was rejected again right after a new session was created.
     SessionLost,
+    /// The element WDA was asked to act on is no longer on screen, so nothing was done.
+    StaleElement,
 }
 
 impl fmt::Display for WdaError {
@@ -58,6 +60,7 @@ impl fmt::Display for WdaError {
                 write!(f, "WebDriverAgent sent an unreadable response: {reason}")
             }
             Self::SessionLost => write!(f, "the WebDriverAgent session was lost"),
+            Self::StaleElement => write!(f, "the element is no longer on screen"),
         }
     }
 }
@@ -638,6 +641,8 @@ fn is_invalid_session(status: u16, body: &Value) -> bool {
 fn ensure_success(status: u16, body: &Value) -> Result<(), WdaError> {
     if (200..300).contains(&status) {
         Ok(())
+    } else if status == 404 && wda_error_name(body) == Some("stale element reference") {
+        Err(WdaError::StaleElement)
     } else {
         Err(WdaError::Http {
             status,

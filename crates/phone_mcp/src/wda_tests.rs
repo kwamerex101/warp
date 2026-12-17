@@ -495,6 +495,39 @@ async fn other_http_errors_surface() {
 }
 
 #[tokio::test]
+async fn stale_element_on_click_is_its_own_error() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        404,
+        json!({"value": {"error": "stale element reference", "message": "gone"}}),
+    );
+    let wda = Wda::new(transport);
+
+    assert!(matches!(wda.click("a").await, Err(WdaError::StaleElement)));
+}
+
+#[tokio::test]
+async fn other_404_errors_stay_http() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        404,
+        json!({"value": {"error": "no such element"}}),
+    );
+    let wda = Wda::new(transport);
+
+    assert!(matches!(
+        wda.click("a").await,
+        Err(WdaError::Http { status: 404, .. })
+    ));
+}
+
+#[tokio::test]
 async fn status_and_locked_need_no_session() {
     let transport = ScriptedTransport::new();
     transport
