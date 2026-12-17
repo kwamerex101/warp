@@ -121,3 +121,85 @@ fn stuck_reasons_display() {
         "tapped the same place three times"
     );
 }
+
+#[test]
+fn every_listed_word_and_pair_is_irreversible() {
+    let words = [
+        "send",
+        "pay",
+        "transfer",
+        "confirm",
+        "delete",
+        "remove",
+        "withdraw",
+        "submit",
+        "buy",
+        "purchase",
+        "withdrawal",
+        "checkout",
+        "approve",
+        "authorize",
+        "unlink",
+        "donate",
+    ];
+    let pairs = [
+        "sign out",
+        "log out",
+        "cash out",
+        "log off",
+        "place order",
+        "top up",
+    ];
+    for label in words.iter().chain(pairs.iter()) {
+        assert!(is_irreversible(label), "{label}");
+    }
+}
+
+#[test]
+fn compound_and_symbol_labels_are_irreversible() {
+    for label in [
+        "Send ₵50",
+        "Confirm & Pay",
+        "SendMoney",
+        "ConfirmPayment",
+        "Send50",
+        "Withdrawal",
+        "Cash Out",
+        "CashOut",
+    ] {
+        assert!(is_irreversible(label), "{label}");
+    }
+}
+
+#[test]
+fn near_miss_words_stay_false() {
+    for label in [
+        "Signed out",
+        "Sender name",
+        "Payment history",
+        "Confirmed",
+        "Topic",
+        "Cash",
+    ] {
+        assert!(!is_irreversible(label), "{label}");
+    }
+}
+
+#[test]
+fn failures_of_other_steps_do_not_reset_the_count() {
+    let mut progress = Progress::new();
+    assert_eq!(progress.step_failed(2), None);
+    assert_eq!(progress.step_failed(3), None);
+    assert_eq!(
+        progress.step_failed(2),
+        Some(StuckReason::SameStepFailedTwice)
+    );
+}
+
+#[test]
+fn slow_drift_does_not_extend_the_reference_point() {
+    let mut progress = Progress::new();
+    assert_eq!(progress.tapped(0.0, 0.0), None);
+    assert_eq!(progress.tapped(8.0, 0.0), None);
+    assert_eq!(progress.tapped(16.0, 0.0), None);
+}

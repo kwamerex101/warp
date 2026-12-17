@@ -1,23 +1,71 @@
 use std::collections::HashMap;
 use std::fmt;
 
-const IRREVERSIBLE_WORDS: [&str; 12] = [
-    "send", "pay", "transfer", "confirm", "delete", "remove", "withdraw", "submit", "buy",
-    "purchase", "signout", "logout",
+const IRREVERSIBLE_WORDS: [&str; 18] = [
+    "send",
+    "pay",
+    "transfer",
+    "confirm",
+    "delete",
+    "remove",
+    "withdraw",
+    "submit",
+    "buy",
+    "purchase",
+    "withdrawal",
+    "checkout",
+    "approve",
+    "authorize",
+    "unlink",
+    "donate",
+    "signout",
+    "logout",
 ];
-const IRREVERSIBLE_PHRASES: [[&str; 2]; 2] = [["sign", "out"], ["log", "out"]];
+const IRREVERSIBLE_PHRASES: [[&str; 2]; 6] = [
+    ["sign", "out"],
+    ["log", "out"],
+    ["cash", "out"],
+    ["log", "off"],
+    ["place", "order"],
+    ["top", "up"],
+];
 
 /// Taps within this distance (in points) of the first tap of a run count as the same place.
 const SAME_PLACE_RADIUS: f64 = 10.0;
 const TAPS_BEFORE_STUCK: u32 = 3;
+const FAILURES_BEFORE_STUCK: u32 = 2;
+
+/// Splits a label into lowercase words at non-alphanumerics, camelCase and letter/digit boundaries.
+fn split_words(label: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut previous: Option<char> = None;
+    for c in label.chars() {
+        if !c.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            previous = None;
+            continue;
+        }
+        let boundary = previous.is_some_and(|p| {
+            (p.is_lowercase() && c.is_uppercase()) || (p.is_alphabetic() != c.is_alphabetic())
+        });
+        if boundary && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        current.extend(c.to_lowercase());
+        previous = Some(c);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
 
 /// Whether tapping an element with this label may move money, destroy data or end a session.
 pub(crate) fn is_irreversible(label: &str) -> bool {
-    let words: Vec<String> = label
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect();
+    let words = split_words(label);
     words
         .iter()
         .any(|word| IRREVERSIBLE_WORDS.contains(&word.as_str()))
@@ -59,7 +107,7 @@ impl Progress {
     pub(crate) fn step_failed(&mut self, index: usize) -> Option<StuckReason> {
         let count = self.failures.entry(index).or_insert(0);
         *count += 1;
-        (*count >= 2).then_some(StuckReason::SameStepFailedTwice)
+        (*count >= FAILURES_BEFORE_STUCK).then_some(StuckReason::SameStepFailedTwice)
     }
 
     pub(crate) fn tapped(&mut self, x: f64, y: f64) -> Option<StuckReason> {
