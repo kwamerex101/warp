@@ -7,7 +7,8 @@ use crate::workspace::view::browser::model::agents_toast;
 
 const PHONE_MCP_NAME: &str = "lazy-terminal-phone";
 
-pub const NOT_FOUND_TOAST: &str = "Couldn't find this app's executable to register the phone tools";
+pub(crate) const NOT_FOUND_TOAST: &str =
+    "Couldn't find this app's executable to register the phone tools";
 
 /// `None` when the path can't be passed to an agent as a UTF-8 command string.
 fn spec_for_exe(exe: &Path) -> Option<McpServerSpec> {

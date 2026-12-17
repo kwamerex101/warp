@@ -183,6 +183,7 @@ use super::hoa_onboarding::{
 use super::lightbox_view::{LightboxParams, LightboxView, LightboxViewEvent};
 use super::native_modal::{NativeModal, NativeModalEvent};
 use super::one_time_modal_model::OneTimeModalEvent;
+#[cfg(target_os = "macos")]
 use super::phone_agents;
 use super::rewind_confirmation_dialog::{
     RewindConfirmationDialog, RewindConfirmationEvent, RewindDialogSource,
@@ -10110,12 +10111,13 @@ impl Workspace {
 
     /// Registers or unregisters the phone tools with Claude Code and Codex, then reports the
     /// outcome in a toast.
+    #[cfg(target_os = "macos")]
     fn run_phone_command(&mut self, connect: bool, ctx: &mut ViewContext<Self>) {
         if !FeatureFlag::NativePhone.is_enabled() {
             return;
         }
         let Some(spec) = phone_agents::phone_spec() else {
-            self.show_workspace_toast(
+            self.show_panel_toast(
                 DismissibleToast::error(phone_agents::NOT_FOUND_TOAST.to_owned()),
                 ctx,
             );
@@ -10136,18 +10138,8 @@ impl Workspace {
                     )
                 }
             },
-            |me, message, ctx| me.show_workspace_toast(DismissibleToast::default(message), ctx),
+            |me, message, ctx| me.show_panel_toast(DismissibleToast::default(message), ctx),
         );
-    }
-
-    fn show_workspace_toast(
-        &mut self,
-        toast: DismissibleToast<WorkspaceAction>,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        self.toast_stack.update(ctx, |toast_stack, ctx| {
-            toast_stack.add_ephemeral_toast(toast, ctx);
-        });
     }
 
     /// Puts a screenshot from the iMirror or browser panel on the clipboard and pastes it into the
@@ -25600,8 +25592,14 @@ impl TypedActionView for Workspace {
             BrowserConnectAgents | BrowserDisconnectAgents | BrowserStop => {
                 self.run_browser_command(action, ctx);
             }
-            PhoneConnectAgents => self.run_phone_command(true, ctx),
-            PhoneDisconnectAgents => self.run_phone_command(false, ctx),
+            PhoneConnectAgents => {
+                #[cfg(target_os = "macos")]
+                self.run_phone_command(true, ctx);
+            }
+            PhoneDisconnectAgents => {
+                #[cfg(target_os = "macos")]
+                self.run_phone_command(false, ctx);
+            }
             ToggleSessionHistory => {
                 let opening = !self.current_workspace_state.is_session_history_open;
                 self.set_session_history_open(opening, ctx);
