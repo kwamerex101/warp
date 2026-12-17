@@ -282,11 +282,11 @@ async fn run_step<T: Transport>(
             .type_text(text)
             .await
             .map_err(|error| outcome_unknown(step, error))?,
-        Step::Key(Key::Return) => wda
+        Step::Key { key: Key::Return, .. } => wda
             .type_text("\n")
             .await
             .map_err(|error| outcome_unknown(step, error))?,
-        Step::Key(Key::Delete) => wda
+        Step::Key { key: Key::Delete, .. } => wda
             .type_text("\u{8}")
             .await
             .map_err(|error| outcome_unknown(step, error))?,
@@ -404,8 +404,8 @@ fn describe(step: &Step) -> String {
         Step::Tap { target, .. } => format!("tap \"{target}\""),
         // The text may be a secret, so only its length is recorded.
         Step::Type(text) => format!("type ({} characters)", text.chars().count()),
-        Step::Key(Key::Return) => "key return".to_owned(),
-        Step::Key(Key::Delete) => "key delete".to_owned(),
+        Step::Key { key: Key::Return, .. } => "key return".to_owned(),
+        Step::Key { key: Key::Delete, .. } => "key delete".to_owned(),
         Step::Home => "home".to_owned(),
         Step::Back => "back".to_owned(),
         Step::Swipe(direction) => format!("swipe {direction:?}").to_lowercase(),
@@ -421,7 +421,7 @@ fn way(step: &Step) -> &'static str {
         | Step::Launch(_)
         | Step::Terminate(_)
         | Step::Type(_)
-        | Step::Key(_)
+        | Step::Key { .. }
         | Step::Home
         | Step::Back
         | Step::Swipe(_)
@@ -438,7 +438,7 @@ fn acts(step: &Step) -> bool {
         | Step::Terminate(_)
         | Step::Tap { .. }
         | Step::Type(_)
-        | Step::Key(_)
+        | Step::Key { .. }
         | Step::Home
         | Step::Back
         | Step::Swipe(_) => true,

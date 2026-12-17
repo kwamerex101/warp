@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-const IRREVERSIBLE_WORDS: [&str; 18] = [
+const IRREVERSIBLE_WORDS: [&str; 21] = [
     "send",
     "pay",
     "transfer",
@@ -20,7 +20,12 @@ const IRREVERSIBLE_WORDS: [&str; 18] = [
     "donate",
     "signout",
     "logout",
+    "sign",
+    "execute",
+    "reject",
 ];
+/// Pairs whose first word is irreversible on its own but which only start a session.
+const EXEMPT_PHRASES: [[&str; 2]; 2] = [["sign", "in"], ["sign", "up"]];
 const IRREVERSIBLE_PHRASES: [[&str; 2]; 6] = [
     ["sign", "out"],
     ["log", "out"],
@@ -66,9 +71,17 @@ fn split_words(label: &str) -> Vec<String> {
 /// Whether tapping an element with this label may move money, destroy data or end a session.
 pub(crate) fn is_irreversible(label: &str) -> bool {
     let words = split_words(label);
+    let exempt = |index: usize| {
+        words.get(index + 1).is_some_and(|next| {
+            EXEMPT_PHRASES
+                .iter()
+                .any(|phrase| words[index] == phrase[0] && *next == phrase[1])
+        })
+    };
     words
         .iter()
-        .any(|word| IRREVERSIBLE_WORDS.contains(&word.as_str()))
+        .enumerate()
+        .any(|(index, word)| IRREVERSIBLE_WORDS.contains(&word.as_str()) && !exempt(index))
         || words.windows(2).any(|pair| {
             IRREVERSIBLE_PHRASES
                 .iter()

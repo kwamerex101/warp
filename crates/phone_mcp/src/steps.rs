@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub(crate) use crate::wda::Direction;
 
@@ -11,7 +11,7 @@ pub(crate) enum Step {
     Terminate(String),
     Tap { target: String, confirm: bool },
     Type(String),
-    Key(Key),
+    Key { key: Key, confirm: bool },
     Home,
     Back,
     Swipe(Direction),
@@ -57,25 +57,25 @@ fn parse_step(step: &Value) -> Result<Step, String> {
     };
 
     let parsed = match action.as_str() {
-        "open_url" => Step::OpenUrl(string(action, value)?),
-        "launch" => Step::Launch(string(action, value)?),
-        "terminate" => Step::Terminate(string(action, value)?),
-        "tap" => {
-            let confirm = match object.get("confirm") {
-                None => false,
-                Some(confirm) => confirm.as_bool().ok_or("\"confirm\" needs a boolean")?,
+        "open_url" => Step::OpenUrl(non_empty(action, value)?),
+        "launch" => Step::Launch(non_empty(action, value)?),
+        "terminate" => Step::Terminate(non_empty(action, value)?),
+        "tap" => Step::Tap {
+            target: non_empty(action, value)?,
+            confirm: confirm(object)?,
+        },
+        "type" => Step::Type(non_empty(action, value)?),
+        "key" => {
+            let key = match string(action, value)?.as_str() {
+                "return" => Key::Return,
+                "delete" => Key::Delete,
+                _ => return Err("\"key\" must be \"return\" or \"delete\"".to_owned()),
             };
-            Step::Tap {
-                target: string(action, value)?,
-                confirm,
+            Step::Key {
+                key,
+                confirm: confirm(object)?,
             }
         }
-        "type" => Step::Type(string(action, value)?),
-        "key" => match string(action, value)?.as_str() {
-            "return" => Step::Key(Key::Return),
-            "delete" => Step::Key(Key::Delete),
-            _ => return Err("\"key\" must be \"return\" or \"delete\"".to_owned()),
-        },
         "home" => flag(action, value, Step::Home)?,
         "back" => flag(action, value, Step::Back)?,
         "swipe" => match string(action, value)?.as_str() {
@@ -97,7 +97,7 @@ fn parse_step(step: &Value) -> Result<Step, String> {
                     .ok_or("\"timeout_s\" needs a positive number")?,
             };
             Step::WaitFor {
-                text: string(action, value)?,
+                text: non_empty(action, value)?,
                 timeout,
             }
         }
@@ -105,12 +105,22 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         _ => return Err(format!("unknown action \"{action}\"")),
     };
 
-    for (modifier, owner) in [("confirm", "tap"), ("timeout_s", "wait_for")] {
-        if action != owner && object.contains_key(modifier) {
-            return Err(format!("\"{modifier}\" only applies to \"{owner}\""));
-        }
+    if !matches!(action.as_str(), "tap" | "key") && object.contains_key("confirm") {
+        return Err("\"confirm\" only applies to \"tap\" and \"key\"".to_owned());
+    }
+    if action != "wait_for" && object.contains_key("timeout_s") {
+        return Err("\"timeout_s\" only applies to \"wait_for\"".to_owned());
     }
     Ok(parsed)
+}
+
+fn confirm(object: &Map<String, Value>) -> Result<bool, String> {
+    match object.get("confirm") {
+        None => Ok(false),
+        Some(confirm) => confirm
+            .as_bool()
+            .ok_or_else(|| "\"confirm\" needs a boolean".to_owned()),
+    }
 }
 
 fn string(action: &str, value: &Value) -> Result<String, String> {
@@ -118,6 +128,15 @@ fn string(action: &str, value: &Value) -> Result<String, String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| format!("\"{action}\" needs a string"))
+}
+
+/// A string that must hold more than whitespace, since acting on nothing is always a mistake.
+fn non_empty(action: &str, value: &Value) -> Result<String, String> {
+    let text = string(action, value)?;
+    if text.trim().is_empty() {
+        return Err(format!("\"{action}\" needs a non-empty string"));
+    }
+    Ok(text)
 }
 
 fn flag(action: &str, value: &Value, step: Step) -> Result<Step, String> {

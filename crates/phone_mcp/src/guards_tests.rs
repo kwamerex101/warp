@@ -38,6 +38,29 @@ fn words_inside_other_words_are_not() {
 }
 
 #[test]
+fn signing_executing_and_rejecting_are_irreversible() {
+    for label in ["Sign", "Sign transaction", "Sign proposal", "Execute", "Reject"] {
+        assert!(is_irreversible(label), "{label}");
+    }
+}
+
+#[test]
+fn signing_in_and_up_are_not() {
+    for label in [
+        "Sign in",
+        "Sign up",
+        "Sign In with Apple",
+        "SignIn",
+        "signin",
+        "signup",
+        "sign-in",
+        "Sign-Up",
+    ] {
+        assert!(!is_irreversible(label), "{label}");
+    }
+}
+
+#[test]
 fn punctuation_splits_words() {
     assert!(is_irreversible("Confirm!"));
     assert!(is_irreversible("(Submit)"));

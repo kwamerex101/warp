@@ -18,6 +18,7 @@ fn parses_every_action() {
         json!({"tap": "Log in", "confirm": true}),
         json!({"type": "hello"}),
         json!({"key": "return"}),
+        json!({"key": "return", "confirm": true}),
         json!({"key": "delete"}),
         json!({"home": true}),
         json!({"back": true}),
@@ -40,8 +41,18 @@ fn parses_every_action() {
                 confirm: true
             },
             Step::Type("hello".into()),
-            Step::Key(Key::Return),
-            Step::Key(Key::Delete),
+            Step::Key {
+                key: Key::Return,
+                confirm: false
+            },
+            Step::Key {
+                key: Key::Return,
+                confirm: true
+            },
+            Step::Key {
+                key: Key::Delete,
+                confirm: false
+            },
             Step::Home,
             Step::Back,
             Step::Swipe(Direction::Up),
@@ -133,7 +144,7 @@ fn rejects_modifier_without_its_action() {
     );
     assert_eq!(
         parse_steps(&[json!({"home": true, "confirm": true})]).unwrap_err(),
-        "step 1: \"confirm\" only applies to \"tap\""
+        "step 1: \"confirm\" only applies to \"tap\" and \"key\""
     );
     assert_eq!(
         parse_steps(&[json!({"home": true, "timeout_s": 5})]).unwrap_err(),
@@ -148,4 +159,17 @@ fn rejects_empty_list() {
         parse_steps(&[json!({})]).unwrap_err(),
         "step 1: expected one action, found 0"
     );
+}
+
+#[test]
+fn rejects_empty_or_blank_text() {
+    for action in ["tap", "wait_for", "launch", "terminate", "open_url", "type"] {
+        for blank in ["", "   ", "\t\n"] {
+            assert_eq!(
+                parse_steps(&[json!({"home": true}), json!({ action: blank })]).unwrap_err(),
+                format!("step 2: \"{action}\" needs a non-empty string"),
+                "{action} {blank:?}"
+            );
+        }
+    }
 }
