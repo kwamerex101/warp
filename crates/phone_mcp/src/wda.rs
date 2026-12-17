@@ -220,24 +220,49 @@ impl<T: Transport> Wda<T> {
     }
 
     pub(crate) async fn find(&self, text: &str) -> Result<Find, WdaError> {
+        let raw = text;
         let text = escape_predicate(text);
-        let exact = format!("label == '{text}' OR name == '{text}' OR value == '{text}'");
-        match self.find_matching(&exact).await? {
+        if !raw.is_empty() {
+            let by_label = format!("label == '{text}'");
+            match self.find_matching(&by_label, Some(raw)).await? {
+                Find::None => {}
+                found => return Ok(found),
+            }
+        }
+        let exact = format!("name == '{text}' OR value == '{text}'");
+        match self.find_matching(&exact, None).await? {
             Find::None => {}
             found => return Ok(found),
         }
         let contains = format!("label CONTAINS[c] '{text}' OR name CONTAINS[c] '{text}'");
-        self.find_matching(&contains).await
+        self.find_matching(&contains, None).await
     }
 
     /// Collapses the elements matching `predicate` to one target, or reports them as ambiguous.
     /// Elements are compared by label, falling back to name; one with neither is never the same
-    /// as another.
-    async fn find_matching(&self, predicate: &str) -> Result<Find, WdaError> {
+    /// as another. `known_label` is the label every match is known to have, which skips reading
+    /// the labels.
+    async fn find_matching(
+        &self,
+        predicate: &str,
+        known_label: Option<&str>,
+    ) -> Result<Find, WdaError> {
         let body = self
             .session_call(Method::POST, "/elements", Some(using(predicate)))
             .await?;
         let ids = element_ids(&body)?;
+        if let Some(label) = known_label {
+            return Ok(match ids.as_slice() {
+                [] => Find::None,
+                [first, ..] if ids.len() <= MAX_LABELS_CHECKED => Find::One(Target {
+                    id: first.clone(),
+                    matches: ids.len(),
+                    label: Some(label.to_owned()),
+                    name: None,
+                }),
+                _ => Find::Ambiguous(vec![label.to_owned()]),
+            });
+        }
         match ids.as_slice() {
             [] => return Ok(Find::None),
             [only] => return Ok(Find::One(Target::single(only))),

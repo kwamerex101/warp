@@ -35,7 +35,7 @@ fn parses_phone_mcp_worker() {
         panic!("expected the phone-mcp worker, got {:?}", args.command());
     };
     assert_eq!(args.wda_url, "http://127.0.0.1:9999");
-    assert_eq!(args.settle_ms, 300);
+    assert_eq!(args.settle_ms, 100);
 }
 
 #[test]

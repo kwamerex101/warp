@@ -85,8 +85,26 @@ fn find_one(transport: &ScriptedTransport, id: &str) {
     );
 }
 
+/// An element whose label is the searched text: one query, which settles the label too.
+/// The other finds below script the queries that come back empty first.
+fn find_one_by_name(transport: &ScriptedTransport, id: &str) {
+    find_empty_queries(transport, 1);
+    find_one(transport, id);
+}
+
+fn find_one_by_contains(transport: &ScriptedTransport, id: &str) {
+    find_empty_queries(transport, 2);
+    find_one(transport, id);
+}
+
+fn find_empty_queries(transport: &ScriptedTransport, count: usize) {
+    for _ in 0..count {
+        transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
+    }
+}
+
 fn find_nothing(transport: &ScriptedTransport) {
-    for _ in 0..2 {
+    for _ in 0..3 {
         transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
     }
 }
@@ -154,7 +172,6 @@ async fn runs_steps_in_order_and_reports_done() {
         ok(Value::Null),
     );
     find_one(&transport, "a");
-    label_of(&transport, "a", "General");
     transport.expect(
         Method::POST,
         "/session/s1/element/a/click",
@@ -201,7 +218,6 @@ async fn tap_polls_until_the_element_appears() {
     join(&transport);
     find_nothing(&transport);
     find_one(&transport, "a");
-    label_of(&transport, "a", "General");
     transport.expect(
         Method::POST,
         "/session/s1/element/a/click",
@@ -221,7 +237,7 @@ async fn ambiguous_tap_fails_without_clicking() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
+    find_empty_queries(&transport, 2);
     transport.expect(
         Method::POST,
         "/session/s1/elements",
@@ -337,7 +353,7 @@ async fn harmless_target_with_irreversible_found_label_stops() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    find_one(&transport, "a");
+    find_one_by_contains(&transport, "a");
     label_of(&transport, "a", "Pay now");
     final_screenshot(&transport);
 
@@ -386,7 +402,7 @@ async fn step_failing_twice_is_stuck() {
     unlocked(&transport);
     join(&transport);
     for _ in 0..2 {
-        find_one(&transport, "a");
+        find_one_by_name(&transport, "a");
         transport.expect(
             Method::GET,
             "/session/s1/element/a/attribute/label",
@@ -412,14 +428,14 @@ async fn failure_before_acting_is_retried_and_can_succeed() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    find_one(&transport, "a");
+    find_one_by_name(&transport, "a");
     transport.expect(
         Method::GET,
         "/session/s1/element/a/attribute/label",
         500,
         json!({"value": {"error": "unknown error"}}),
     );
-    find_one(&transport, "a");
+    find_one_by_name(&transport, "a");
     label_of(&transport, "a", "General");
     transport.expect(
         Method::POST,
@@ -513,7 +529,7 @@ async fn empty_label_with_irreversible_name_stops() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    find_one(&transport, "a");
+    find_one_by_name(&transport, "a");
     label_of(&transport, "a", "");
     transport.expect(
         Method::GET,
@@ -543,6 +559,7 @@ async fn wait_for_with_several_matches_is_done() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
+    find_empty_queries(&transport, 2);
     transport.expect(
         Method::POST,
         "/session/s1/elements",
@@ -876,13 +893,20 @@ async fn text_only_when_asked() {
     wda.transport().assert_drained();
 }
 
-fn two_found(transport: &ScriptedTransport, label: &str) {
+/// Two elements whose label is the searched text, so no label is read.
+fn two_found(transport: &ScriptedTransport) {
     transport.expect(
         Method::POST,
         "/session/s1/elements",
         200,
         ok(json!([element("a"), element("b")])),
     );
+}
+
+/// Two elements found by a partial match, so their labels are read.
+fn two_found_by_contains(transport: &ScriptedTransport, label: &str) {
+    find_empty_queries(transport, 2);
+    two_found(transport);
     label_of(transport, "a", label);
     label_of(transport, "b", label);
 }
@@ -899,7 +923,7 @@ async fn confirmed_tap_on_identical_targets_fails_without_clicking() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    two_found(&transport, "Send");
+    two_found(&transport);
     final_screenshot(&transport);
     let step = Step::Tap {
         target: "Send".to_owned(),
@@ -923,7 +947,7 @@ async fn identical_targets_with_an_irreversible_label_fail_without_clicking() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    two_found(&transport, "Pay now");
+    two_found_by_contains(&transport, "Pay now");
     final_screenshot(&transport);
 
     let (result, wda) = run_simple(transport, vec![tap("Next")]).await;
@@ -939,11 +963,121 @@ async fn identical_targets_with_an_irreversible_label_fail_without_clicking() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn label_match_clicks_without_reading_the_label() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    find_one(&transport, "a");
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        200,
+        ok(Value::Null),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("General")]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert!(
+        wda.transport()
+            .request_lines()
+            .iter()
+            .all(|line| !line.contains("/attribute/"))
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn name_only_match_reads_the_label_before_clicking() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    find_one_by_name(&transport, "a");
+    label_of(&transport, "a", "Continue");
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        200,
+        ok(Value::Null),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("nextButton")]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn name_only_match_with_an_irreversible_label_stops() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    find_one_by_name(&transport, "a");
+    label_of(&transport, "a", "Pay now");
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("nextButton")]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::NeedsConfirmation("Pay now".to_owned())
+    );
+    assert!(no_clicks(&wda));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn collapsed_irreversible_label_matches_fail_without_clicking() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    two_found(&transport);
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("Pay now")]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::Failed(
+            "2 identical targets \"Pay now\"; use phone_tap with coordinates".to_owned()
+        )
+    );
+    assert!(no_clicks(&wda));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn six_label_matches_are_ambiguous_without_clicking() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    let ids = ["a", "b", "c", "d", "e", "f"];
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(Value::Array(ids.iter().map(|id| element(id)).collect())),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("Row")]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::Failed("ambiguous target \"Row\": Row".to_owned())
+    );
+    assert!(no_clicks(&wda));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
 async fn harmless_identical_targets_click_the_first_without_rereading() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    two_found(&transport, "General");
+    two_found(&transport);
     transport.expect(
         Method::POST,
         "/session/s1/element/a/click",

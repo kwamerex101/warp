@@ -16,6 +16,13 @@ fn one(id: &str) -> Find {
     Find::One(Target::single(id))
 }
 
+fn labelled(id: &str, label: &str) -> Find {
+    Find::One(Target {
+        label: Some(label.to_owned()),
+        ..Target::single(id)
+    })
+}
+
 fn invalid_session() -> Value {
     json!({"value": {"error": "invalid session id", "message": "gone"}})
 }
@@ -52,7 +59,7 @@ async fn joins_active_session_before_creating_one() {
     );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("General").await.unwrap(), one("a"));
+    assert_eq!(wda.find("General").await.unwrap(), labelled("a", "General"));
 
     let lines = wda.transport().request_lines();
     assert!(!lines.contains(&"POST /session".to_owned()));
@@ -159,7 +166,7 @@ async fn recreates_session_once_on_invalid_session_id() {
         );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("General").await.unwrap(), one("a"));
+    assert_eq!(wda.find("General").await.unwrap(), labelled("a", "General"));
     wda.transport().assert_drained();
 }
 
@@ -192,7 +199,7 @@ async fn second_invalid_session_id_is_session_lost() {
 }
 
 #[tokio::test]
-async fn exact_match_skips_contains() {
+async fn label_match_is_one_query_and_reads_no_label() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport.expect(
@@ -203,7 +210,15 @@ async fn exact_match_skips_contains() {
     );
     let wda = Wda::new(transport);
 
-    wda.find("General").await.unwrap();
+    assert_eq!(
+        wda.find("General").await.unwrap(),
+        Find::One(Target {
+            id: "a".into(),
+            matches: 1,
+            label: Some("General".into()),
+            name: None,
+        })
+    );
 
     let requests = wda.transport().requests();
     assert_eq!(
@@ -213,27 +228,98 @@ async fn exact_match_skips_contains() {
             .count(),
         1
     );
+    assert!(requests.iter().all(|r| !r.path.contains("/attribute/")));
     assert_eq!(
         requests.last().unwrap().body,
         Some(json!({
             "using": "predicate string",
-            "value": "label == 'General' OR name == 'General' OR value == 'General'"
+            "value": "label == 'General'"
         }))
     );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn several_label_matches_collapse_without_reading_labels() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a"), element("b")])),
+    );
+    let wda = Wda::new(transport);
+
+    assert_eq!(
+        wda.find("General").await.unwrap(),
+        Find::One(Target {
+            id: "a".into(),
+            matches: 2,
+            label: Some("General".into()),
+            name: None,
+        })
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn more_than_five_label_matches_are_ambiguous() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    let ids = ["a", "b", "c", "d", "e", "f"];
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(Value::Array(ids.iter().map(|id| element(id)).collect())),
+    );
+    let wda = Wda::new(transport);
+
+    assert_eq!(
+        wda.find("Delete").await.unwrap(),
+        Find::Ambiguous(vec!["Delete".into()])
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn name_only_match_falls_through_to_the_second_exact_query() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    no_elements(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a")])),
+    );
+    let wda = Wda::new(transport);
+
+    assert_eq!(wda.find("rowButton").await.unwrap(), one("a"));
+    let requests = wda.transport().requests();
+    assert_eq!(
+        requests.last().unwrap().body,
+        Some(json!({
+            "using": "predicate string",
+            "value": "name == 'rowButton' OR value == 'rowButton'"
+        }))
+    );
+    wda.transport().assert_drained();
 }
 
 #[tokio::test]
 async fn contains_one_match_is_used() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
-    transport
-        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
-        .expect(
-            Method::POST,
-            "/session/s1/elements",
-            200,
-            ok(json!([element("a")])),
-        );
+    no_elements(&transport);
+    no_elements(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a")])),
+    );
     let wda = Wda::new(transport);
 
     assert_eq!(wda.find("Gen").await.unwrap(), one("a"));
@@ -250,9 +336,9 @@ async fn contains_one_match_is_used() {
 async fn no_match_is_none() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
-    transport
-        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
-        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
+    no_elements(&transport);
+    no_elements(&transport);
+    no_elements(&transport);
     let wda = Wda::new(transport);
 
     assert_eq!(wda.find("Nope").await.unwrap(), Find::None);
@@ -262,8 +348,9 @@ async fn no_match_is_none() {
 async fn contains_same_label_matches_are_one_target() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
+    no_elements(&transport);
+    no_elements(&transport);
     transport
-        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -300,8 +387,9 @@ async fn contains_same_label_matches_are_one_target() {
 async fn contains_distinct_labels_are_ambiguous() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
+    no_elements(&transport);
+    no_elements(&transport);
     transport
-        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -333,14 +421,14 @@ async fn more_than_five_matches_are_ambiguous_even_with_one_label() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     let ids = ["a", "b", "c", "d", "e", "f"];
-    transport
-        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
-        .expect(
-            Method::POST,
-            "/session/s1/elements",
-            200,
-            ok(Value::Array(ids.iter().map(|id| element(id)).collect())),
-        );
+    no_elements(&transport);
+    no_elements(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(Value::Array(ids.iter().map(|id| element(id)).collect())),
+    );
     for id in &ids[..5] {
         transport.expect(
             Method::GET,
@@ -362,26 +450,30 @@ async fn more_than_five_matches_are_ambiguous_even_with_one_label() {
 async fn escapes_quotes_in_predicate() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
-    transport.expect(
-        Method::POST,
-        "/session/s1/elements",
-        200,
-        ok(json!([element("a")])),
-    );
+    no_elements(&transport);
+    no_elements(&transport);
+    no_elements(&transport);
     let wda = Wda::new(transport);
 
     wda.find(r"it's a\b").await.unwrap();
 
-    let body = wda
+    let predicates: Vec<String> = wda
         .transport()
         .requests()
-        .last()
-        .unwrap()
-        .body
-        .clone()
-        .unwrap();
-    let predicate = body["value"].as_str().unwrap();
-    assert!(predicate.contains(r"label == 'it\'s a\\b'"), "{predicate}");
+        .iter()
+        .filter_map(|r| r.body.as_ref()?["value"].as_str().map(str::to_owned))
+        .filter(|value| value.contains("it"))
+        .collect();
+    assert_eq!(predicates.len(), 3);
+    assert_eq!(predicates[0], r"label == 'it\'s a\\b'");
+    assert!(
+        predicates[1].contains(r"name == 'it\'s a\\b'"),
+        "{predicates:?}"
+    );
+    assert!(
+        predicates[2].contains(r"label CONTAINS[c] 'it\'s a\\b'"),
+        "{predicates:?}"
+    );
 }
 
 #[tokio::test]
@@ -640,6 +732,7 @@ async fn malformed_screenshot_is_malformed() {
 async fn exact_distinct_matches_are_ambiguous() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
+    no_elements(&transport);
     transport
         .expect(
             Method::POST,
@@ -699,7 +792,7 @@ async fn settings_on_invalid_session_recreates_the_session() {
         );
     let wda = Wda::new(transport);
 
-    assert_eq!(wda.find("General").await.unwrap(), one("a"));
+    assert_eq!(wda.find("General").await.unwrap(), labelled("a", "General"));
     wda.transport().assert_drained();
 }
 
@@ -776,6 +869,10 @@ async fn error_bodies_are_capped_on_character_boundaries() {
     assert_eq!(reason.chars().count(), 301);
 }
 
+fn no_elements(transport: &ScriptedTransport) {
+    transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
+}
+
 fn two_matches(transport: &ScriptedTransport) {
     transport.expect(
         Method::POST,
@@ -798,6 +895,7 @@ fn attribute(transport: &ScriptedTransport, id: &str, attribute: &str, value: &s
 async fn unlabelled_matches_are_compared_by_name() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
+    no_elements(&transport);
     two_matches(&transport);
     attribute(&transport, "a", "label", "");
     attribute(&transport, "a", "name", "rowButton");
@@ -821,6 +919,7 @@ async fn unlabelled_matches_are_compared_by_name() {
 async fn matches_without_label_or_name_are_distinct() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
+    no_elements(&transport);
     two_matches(&transport);
     for id in ["a", "b"] {
         attribute(&transport, id, "label", "");

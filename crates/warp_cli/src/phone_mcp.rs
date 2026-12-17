@@ -10,7 +10,7 @@ pub struct PhoneMcpArgs {
     pub wda_url: String,
 
     /// How long to wait after an action before reading the screen, in milliseconds.
-    #[arg(long, default_value_t = 300)]
+    #[arg(long, default_value_t = 100)]
     pub settle_ms: u64,
 
     /// Where to save run screenshots. Defaults to a directory under the system's temporary

@@ -181,6 +181,8 @@ async fn phone_run_failure_adds_the_png_and_lists_saved_screenshots() {
     join(&harness.transport);
     harness
         .transport
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -326,6 +328,8 @@ async fn phone_find_reports_ambiguous_labels() {
     join(&harness.transport);
     harness
         .transport
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -366,7 +370,7 @@ async fn phone_find_reports_found_and_not_found() {
         .unwrap();
     assert_eq!(text(&found), "found");
 
-    for _ in 0..2 {
+    for _ in 0..3 {
         harness
             .transport
             .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
