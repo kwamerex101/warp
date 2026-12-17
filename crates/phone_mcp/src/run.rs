@@ -111,6 +111,12 @@ struct Recorder {
     steps: Vec<StepLog>,
     screenshots: Vec<PathBuf>,
     folder: PathBuf,
+    in_flight: Option<InFlight>,
+}
+
+struct InFlight {
+    log: StepLog,
+    started: Instant,
 }
 
 pub(crate) async fn run<T: Transport>(
@@ -123,10 +129,18 @@ pub(crate) async fn run<T: Transport>(
         steps: Vec::new(),
         screenshots: Vec::new(),
         folder: runs_dir.join(format!("{}-{}", slug(&req.goal), unix_millis())),
+        in_flight: None,
     };
     let status = match timeout(req.timeout, drive(wda, &req, settle, &mut recorder)).await {
         Ok(status) => status,
-        Err(_) => RunStatus::Failed(format!("timed out after {} s", req.timeout.as_secs_f64())),
+        Err(_) => {
+            if let Some(InFlight { mut log, started }) = recorder.in_flight.take() {
+                log.ms = elapsed_ms(started);
+                "timed out".clone_into(&mut log.detail);
+                recorder.steps.push(log);
+            }
+            RunStatus::Failed(format!("timed out after {} s", req.timeout.as_secs_f64()))
+        }
     };
 
     let capture = match status {
@@ -187,16 +201,22 @@ async fn drive<T: Transport>(
         let index = position + 1;
         loop {
             let started = Instant::now();
-            let outcome = run_step(wda, step, recorder).await;
-            let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let mut log = StepLog {
                 index,
                 step: describe(step),
                 way: way(step),
-                ms,
-                ok: outcome.is_ok(),
+                ms: 0,
+                ok: false,
                 detail: String::new(),
             };
+            recorder.in_flight = Some(InFlight {
+                log: log.clone(),
+                started,
+            });
+            let outcome = run_step(wda, step, recorder).await;
+            recorder.in_flight = None;
+            log.ms = elapsed_ms(started);
+            log.ok = outcome.is_ok();
             match outcome {
                 Ok(()) => {
                     recorder.steps.push(log);
@@ -229,22 +249,59 @@ async fn drive<T: Transport>(
     RunStatus::Done
 }
 
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A failed request that may have changed the phone. It ends the run, because repeating it could
+/// type or tap twice.
+fn outcome_unknown(step: &Step, error: WdaError) -> StepError {
+    StepError::Abort(format!("{}: outcome unknown after {error}", describe(step)))
+}
+
 async fn run_step<T: Transport>(
     wda: &Wda<T>,
     step: &Step,
     recorder: &mut Recorder,
 ) -> Result<(), StepError> {
     match step {
-        Step::OpenUrl(url) => wda.open_url(url).await?,
-        Step::Launch(bundle_id) => wda.launch(bundle_id).await?,
-        Step::Terminate(bundle_id) => wda.terminate(bundle_id).await?,
-        Step::Tap { target, confirm } => tap(wda, target, *confirm).await?,
-        Step::Type(text) => wda.type_text(text).await?,
-        Step::Key(Key::Return) => wda.type_text("\n").await?,
-        Step::Key(Key::Delete) => wda.type_text("\u{8}").await?,
-        Step::Home => wda.press(Button::Home).await?,
-        Step::Back => wda.back().await?,
-        Step::Swipe(direction) => wda.swipe(*direction).await?,
+        Step::OpenUrl(url) => wda
+            .open_url(url)
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Launch(bundle_id) => wda
+            .launch(bundle_id)
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Terminate(bundle_id) => wda
+            .terminate(bundle_id)
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Tap { target, confirm } => tap(wda, step, target, *confirm).await?,
+        Step::Type(text) => wda
+            .type_text(text)
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Key(Key::Return) => wda
+            .type_text("\n")
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Key(Key::Delete) => wda
+            .type_text("\u{8}")
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Home => wda
+            .press(Button::Home)
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Back => wda
+            .back()
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
+        Step::Swipe(direction) => wda
+            .swipe(*direction)
+            .await
+            .map_err(|error| outcome_unknown(step, error))?,
         Step::WaitFor { text, timeout } => match find_until(wda, text, *timeout).await? {
             Find::One(_) | Find::Ambiguous(_) => {}
             Find::None => {
@@ -259,7 +316,12 @@ async fn run_step<T: Transport>(
     Ok(())
 }
 
-async fn tap<T: Transport>(wda: &Wda<T>, target: &str, confirm: bool) -> Result<(), StepError> {
+async fn tap<T: Transport>(
+    wda: &Wda<T>,
+    step: &Step,
+    target: &str,
+    confirm: bool,
+) -> Result<(), StepError> {
     let element = match find_until(wda, target, TAP_FIND_LIMIT).await? {
         Find::One(element) => element,
         Find::None => {
@@ -277,13 +339,22 @@ async fn tap<T: Transport>(wda: &Wda<T>, target: &str, confirm: bool) -> Result<
     };
     if !confirm {
         let label = wda.label(&element).await?;
-        if is_irreversible(target) || is_irreversible(&label) {
-            let reported = if label.is_empty() { target } else { &label };
-            return Err(StepError::NeedsConfirmation(reported.to_owned()));
+        let mut reported = if label.is_empty() { target } else { &label }.to_owned();
+        let mut irreversible = is_irreversible(target) || is_irreversible(&label);
+        if !irreversible && label.is_empty() {
+            let name = wda.name(&element).await?;
+            if is_irreversible(&name) {
+                irreversible = true;
+                reported = name;
+            }
+        }
+        if irreversible {
+            return Err(StepError::NeedsConfirmation(reported));
         }
     }
-    wda.click(&element).await?;
-    Ok(())
+    wda.click(&element)
+        .await
+        .map_err(|error| outcome_unknown(step, error))
 }
 
 /// Polls for `text` until it is on screen or `limit` has passed, returning `Find::None` then.

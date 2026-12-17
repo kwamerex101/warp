@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{RunRequest, RunResult, RunStatus, StepLog, run};
 use crate::capture::slug;
 use crate::guards::StuckReason;
-use crate::steps::{Direction, Step};
+use crate::steps::Step;
 use crate::test_util::ScriptedTransport;
 use crate::wda::{Transport, Wda, WdaError};
 
@@ -406,16 +406,17 @@ async fn step_failing_twice_is_stuck() {
     unlocked(&transport);
     join(&transport);
     for _ in 0..2 {
+        find_one(&transport, "a");
         transport.expect(
-            Method::POST,
-            "/session/s1/wda/apps/launch",
+            Method::GET,
+            "/session/s1/element/a/attribute/label",
             500,
             json!({"value": {"error": "unknown error"}}),
         );
     }
     final_screenshot(&transport);
 
-    let (result, wda) = run_simple(transport, vec![Step::Launch("com.x".to_owned())]).await;
+    let (result, wda) = run_simple(transport, vec![tap("General")]).await;
 
     assert_eq!(
         result.status,
@@ -427,16 +428,172 @@ async fn step_failing_twice_is_stuck() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn malformed_response_is_retried_once_then_stuck() {
+async fn failure_before_acting_is_retried_and_can_succeed() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
+    find_one(&transport, "a");
+    transport.expect(
+        Method::GET,
+        "/session/s1/element/a/attribute/label",
+        500,
+        json!({"value": {"error": "unknown error"}}),
+    );
+    find_one(&transport, "a");
+    label_of(&transport, "a", "General");
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        200,
+        ok(Value::Null),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("General")]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(logs_ok(&result.steps), [false, true]);
+    assert_eq!(
+        result.steps.iter().map(|log| log.index).collect::<Vec<_>>(),
+        [1, 1]
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_type_is_not_retried() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/wda/keys",
+        500,
+        json!({"value": {"error": "unknown error"}}),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![Step::Type("12".to_owned())]).await;
+
+    let RunStatus::Failed(message) = &result.status else {
+        panic!("expected failed, got {:?}", result.status);
+    };
+    assert!(message.contains("outcome unknown"), "{message}");
+    assert!(!message.contains("12"), "{message}");
+    assert_eq!(result.steps.len(), 1);
+    let keys = wda
+        .transport()
+        .request_lines()
+        .iter()
+        .filter(|line| line.ends_with("/wda/keys"))
+        .count();
+    assert_eq!(keys, 1);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_confirmed_click_is_not_retried() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    find_one(&transport, "a");
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/a/click",
+        500,
+        json!({"value": {"error": "unknown error"}}),
+    );
+    final_screenshot(&transport);
+    let step = Step::Tap {
+        target: "Send".to_owned(),
+        confirm: true,
+    };
+
+    let (result, wda) = run_simple(transport, vec![step]).await;
+
+    let RunStatus::Failed(message) = &result.status else {
+        panic!("expected failed, got {:?}", result.status);
+    };
+    assert!(
+        message.starts_with("tap \"Send\": outcome unknown after"),
+        "{message}"
+    );
+    let clicks = wda
+        .transport()
+        .request_lines()
+        .iter()
+        .filter(|line| line.ends_with("/click"))
+        .count();
+    assert_eq!(clicks, 1);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_label_with_irreversible_name_stops() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    find_one(&transport, "a");
+    label_of(&transport, "a", "");
+    transport.expect(
+        Method::GET,
+        "/session/s1/element/a/attribute/name",
+        200,
+        ok(json!("nextSendButton")),
+    );
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("Next")]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::NeedsConfirmation("nextSendButton".to_owned())
+    );
+    assert!(
+        !wda.transport()
+            .request_lines()
+            .iter()
+            .any(|line| line.ends_with("/click"))
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_with_several_matches_is_done() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a"), element("b")])),
+    );
+    label_of(&transport, "a", "Row 1");
+    label_of(&transport, "b", "Row 2");
+    final_screenshot(&transport);
+    let step = Step::WaitFor {
+        text: "Row".to_owned(),
+        timeout: Duration::from_secs(10),
+    };
+
+    let (result, wda) = run_simple(transport, vec![step]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(logs_ok(&result.steps), [true]);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn malformed_response_is_retried_once_then_stuck() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
     for _ in 0..2 {
-        transport.expect(Method::GET, "/session/s1/window/size", 200, ok(Value::Null));
+        transport.expect(Method::GET, "/screenshot", 200, ok(Value::Null));
     }
     final_screenshot(&transport);
 
-    let (result, wda) = run_simple(transport, vec![Step::Swipe(Direction::Up)]).await;
+    let (result, wda) = run_simple(transport, vec![Step::Screenshot]).await;
 
     assert_eq!(
         result.status,
@@ -513,7 +670,7 @@ async fn whole_run_times_out_and_keeps_the_log() {
     let wda = Wda::new(HangsAfterHome);
     let dir = tempfile::tempdir().unwrap();
     let mut req = request(vec![Step::Home, Step::Launch("com.x".to_owned())]);
-    req.timeout = Duration::from_millis(200);
+    req.timeout = Duration::from_millis(500);
 
     let result = run(&wda, req, SETTLE, dir.path()).await;
 
@@ -521,8 +678,12 @@ async fn whole_run_times_out_and_keeps_the_log() {
         panic!("expected failed, got {:?}", result.status);
     };
     assert!(message.starts_with("timed out after"), "{message}");
-    assert_eq!(result.steps.len(), 1);
+    assert_eq!(result.steps.len(), 2);
     assert_eq!(result.steps[0].step, "home");
+    assert!(result.steps[0].ok);
+    assert_eq!(result.steps[1].step, "launch com.x");
+    assert!(!result.steps[1].ok);
+    assert_eq!(result.steps[1].detail, "timed out");
     assert!(result.final_jpeg.is_none());
 }
 

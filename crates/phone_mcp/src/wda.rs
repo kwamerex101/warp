@@ -215,10 +215,19 @@ impl<T: Transport> Wda<T> {
 
     /// The accessibility label of an element, empty when it has none.
     pub(crate) async fn label(&self, element: &str) -> Result<String, WdaError> {
+        self.attribute(element, "label").await
+    }
+
+    /// The accessibility identifier or name of an element, empty when it has none.
+    pub(crate) async fn name(&self, element: &str) -> Result<String, WdaError> {
+        self.attribute(element, "name").await
+    }
+
+    async fn attribute(&self, element: &str, attribute: &str) -> Result<String, WdaError> {
         let body = self
             .session_call(
                 Method::GET,
-                &format!("/element/{element}/attribute/label"),
+                &format!("/element/{element}/attribute/{attribute}"),
                 None,
             )
             .await?;
