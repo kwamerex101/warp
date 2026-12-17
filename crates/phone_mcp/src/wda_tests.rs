@@ -12,10 +12,6 @@ fn ok(value: Value) -> Value {
     json!({ "value": value })
 }
 
-fn no_such_element() -> Value {
-    json!({"value": {"error": "no such element", "message": "not found"}})
-}
-
 fn invalid_session() -> Value {
     json!({"value": {"error": "invalid session id", "message": "gone"}})
 }
@@ -44,14 +40,19 @@ fn join_s1(transport: &ScriptedTransport) {
 async fn joins_active_session_before_creating_one() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
-    transport.expect(Method::POST, "/session/s1/element", 200, ok(element("a")));
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a")])),
+    );
     let wda = Wda::new(transport);
 
     assert_eq!(wda.find("General").await.unwrap(), Find::One("a".into()));
 
     let lines = wda.transport().request_lines();
     assert!(!lines.contains(&"POST /session".to_owned()));
-    assert_eq!(lines.last().unwrap(), "POST /session/s1/element");
+    assert_eq!(lines.last().unwrap(), "POST /session/s1/elements");
     wda.transport().assert_drained();
 }
 
@@ -77,7 +78,12 @@ async fn creates_a_session_when_none_is_active() {
             200,
             ok(Value::Null),
         )
-        .expect(Method::POST, "/session/n1/element", 200, ok(element("a")));
+        .expect(
+            Method::POST,
+            "/session/n1/elements",
+            200,
+            ok(json!([element("a")])),
+        );
     let wda = Wda::new(transport);
 
     wda.find("General").await.unwrap();
@@ -95,8 +101,18 @@ async fn applies_idle_settings_once_per_session() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport
-        .expect(Method::POST, "/session/s1/element", 200, ok(element("a")))
-        .expect(Method::POST, "/session/s1/element", 200, ok(element("b")));
+        .expect(
+            Method::POST,
+            "/session/s1/elements",
+            200,
+            ok(json!([element("a")])),
+        )
+        .expect(
+            Method::POST,
+            "/session/s1/elements",
+            200,
+            ok(json!([element("b")])),
+        );
     let wda = Wda::new(transport);
 
     wda.find("One").await.unwrap();
@@ -118,7 +134,7 @@ async fn recreates_session_once_on_invalid_session_id() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport
-        .expect(Method::POST, "/session/s1/element", 404, invalid_session())
+        .expect(Method::POST, "/session/s1/elements", 404, invalid_session())
         .expect(
             Method::POST,
             "/session",
@@ -131,7 +147,12 @@ async fn recreates_session_once_on_invalid_session_id() {
             200,
             ok(Value::Null),
         )
-        .expect(Method::POST, "/session/s2/element", 200, ok(element("a")));
+        .expect(
+            Method::POST,
+            "/session/s2/elements",
+            200,
+            ok(json!([element("a")])),
+        );
     let wda = Wda::new(transport);
 
     assert_eq!(wda.find("General").await.unwrap(), Find::One("a".into()));
@@ -143,7 +164,7 @@ async fn second_invalid_session_id_is_session_lost() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport
-        .expect(Method::POST, "/session/s1/element", 404, invalid_session())
+        .expect(Method::POST, "/session/s1/elements", 404, invalid_session())
         .expect(
             Method::POST,
             "/session",
@@ -156,7 +177,7 @@ async fn second_invalid_session_id_is_session_lost() {
             200,
             ok(Value::Null),
         )
-        .expect(Method::POST, "/session/s2/element", 404, invalid_session());
+        .expect(Method::POST, "/session/s2/elements", 404, invalid_session());
     let wda = Wda::new(transport);
 
     assert!(matches!(
@@ -170,13 +191,24 @@ async fn second_invalid_session_id_is_session_lost() {
 async fn exact_match_skips_contains() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
-    transport.expect(Method::POST, "/session/s1/element", 200, ok(element("a")));
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a")])),
+    );
     let wda = Wda::new(transport);
 
     wda.find("General").await.unwrap();
 
     let requests = wda.transport().requests();
-    assert!(requests.iter().all(|r| !r.path.ends_with("/elements")));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.path.ends_with("/elements"))
+            .count(),
+        1
+    );
     assert_eq!(
         requests.last().unwrap().body,
         Some(json!({
@@ -191,7 +223,7 @@ async fn contains_one_match_is_used() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport
-        .expect(Method::POST, "/session/s1/element", 404, no_such_element())
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -215,7 +247,7 @@ async fn no_match_is_none() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport
-        .expect(Method::POST, "/session/s1/element", 404, no_such_element())
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
     let wda = Wda::new(transport);
 
@@ -227,7 +259,7 @@ async fn contains_same_label_matches_are_one_target() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport
-        .expect(Method::POST, "/session/s1/element", 404, no_such_element())
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -257,7 +289,7 @@ async fn contains_distinct_labels_are_ambiguous() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport
-        .expect(Method::POST, "/session/s1/element", 404, no_such_element())
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -290,7 +322,7 @@ async fn more_than_five_matches_are_ambiguous_even_with_one_label() {
     join_s1(&transport);
     let ids = ["a", "b", "c", "d", "e", "f"];
     transport
-        .expect(Method::POST, "/session/s1/element", 404, no_such_element())
+        .expect(Method::POST, "/session/s1/elements", 200, ok(json!([])))
         .expect(
             Method::POST,
             "/session/s1/elements",
@@ -318,7 +350,12 @@ async fn more_than_five_matches_are_ambiguous_even_with_one_label() {
 async fn escapes_quotes_in_predicate() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
-    transport.expect(Method::POST, "/session/s1/element", 200, ok(element("a")));
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(json!([element("a")])),
+    );
     let wda = Wda::new(transport);
 
     wda.find(r"it's a\b").await.unwrap();
@@ -341,7 +378,7 @@ async fn other_http_errors_surface() {
     join_s1(&transport);
     transport.expect(
         Method::POST,
-        "/session/s1/element",
+        "/session/s1/elements",
         500,
         json!({"value": {"error": "unknown error"}}),
     );
@@ -585,4 +622,115 @@ async fn malformed_screenshot_is_malformed() {
         wda.screenshot_png().await,
         Err(WdaError::Malformed(_))
     ));
+}
+
+#[tokio::test]
+async fn exact_distinct_matches_are_ambiguous() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    transport
+        .expect(
+            Method::POST,
+            "/session/s1/elements",
+            200,
+            ok(json!([element("a"), element("b")])),
+        )
+        .expect(
+            Method::GET,
+            "/session/s1/element/a/attribute/label",
+            200,
+            ok(json!("Delete")),
+        )
+        .expect(
+            Method::GET,
+            "/session/s1/element/b/attribute/label",
+            200,
+            ok(json!("Remove")),
+        );
+    let wda = Wda::new(transport);
+
+    assert_eq!(
+        wda.find("Delete").await.unwrap(),
+        Find::Ambiguous(vec!["Delete".into(), "Remove".into()])
+    );
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn settings_on_invalid_session_recreates_the_session() {
+    let transport = ScriptedTransport::new();
+    transport
+        .expect(Method::GET, "/status", 200, status_with_session("s1"))
+        .expect(
+            Method::POST,
+            "/session/s1/appium/settings",
+            404,
+            invalid_session(),
+        )
+        .expect(
+            Method::POST,
+            "/session",
+            200,
+            json!({"value": {"sessionId": "s2"}, "sessionId": "s2"}),
+        )
+        .expect(
+            Method::POST,
+            "/session/s2/appium/settings",
+            200,
+            ok(Value::Null),
+        )
+        .expect(
+            Method::POST,
+            "/session/s2/elements",
+            200,
+            ok(json!([element("a")])),
+        );
+    let wda = Wda::new(transport);
+
+    assert_eq!(wda.find("General").await.unwrap(), Find::One("a".into()));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn settings_on_invalid_session_twice_is_session_lost() {
+    let transport = ScriptedTransport::new();
+    transport
+        .expect(Method::GET, "/status", 200, status_with_session("s1"))
+        .expect(
+            Method::POST,
+            "/session/s1/appium/settings",
+            404,
+            invalid_session(),
+        )
+        .expect(
+            Method::POST,
+            "/session",
+            200,
+            json!({"value": {"sessionId": "s2"}, "sessionId": "s2"}),
+        )
+        .expect(
+            Method::POST,
+            "/session/s2/appium/settings",
+            404,
+            invalid_session(),
+        );
+    let wda = Wda::new(transport);
+
+    assert!(matches!(
+        wda.find("General").await,
+        Err(WdaError::SessionLost)
+    ));
+}
+
+#[tokio::test]
+async fn queued_transport_error_surfaces() {
+    let transport = ScriptedTransport::new();
+    transport.expect_err(
+        Method::GET,
+        "/wda/locked",
+        WdaError::Unreachable("down".into()),
+    );
+    let wda = Wda::new(transport);
+
+    assert!(matches!(wda.locked().await, Err(WdaError::Unreachable(reason)) if reason == "down"));
 }

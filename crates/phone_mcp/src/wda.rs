@@ -168,22 +168,18 @@ impl<T: Transport> Wda<T> {
     pub(crate) async fn find(&self, text: &str) -> Result<Find, WdaError> {
         let text = escape_predicate(text);
         let exact = format!("label == '{text}' OR name == '{text}' OR value == '{text}'");
-        let (status, body) = self
-            .session_raw(Method::POST, "/element", Some(using(&exact)))
-            .await?;
-        if is_no_such_element(status, &body) {
-            return self.find_containing(&text).await;
+        match self.find_matching(&exact).await? {
+            Find::None => {}
+            found => return Ok(found),
         }
-        ensure_success(status, &body)?;
-        element_id(&body["value"])
-            .map(Find::One)
-            .ok_or_else(|| malformed(&body))
+        let contains = format!("label CONTAINS[c] '{text}' OR name CONTAINS[c] '{text}'");
+        self.find_matching(&contains).await
     }
 
-    async fn find_containing(&self, escaped: &str) -> Result<Find, WdaError> {
-        let contains = format!("label CONTAINS[c] '{escaped}' OR name CONTAINS[c] '{escaped}'");
+    /// Collapses the elements matching `predicate` to one target, or reports them as ambiguous.
+    async fn find_matching(&self, predicate: &str) -> Result<Find, WdaError> {
         let body = self
-            .session_call(Method::POST, "/elements", Some(using(&contains)))
+            .session_call(Method::POST, "/elements", Some(using(predicate)))
             .await?;
         let ids: Vec<String> = body["value"]
             .as_array()
@@ -385,23 +381,20 @@ impl<T: Transport> Wda<T> {
     ) -> Result<(u16, Value), WdaError> {
         let mut recreated = false;
         loop {
-            let id = self.ensure_session(recreated).await?;
-            let (status, response) = self
-                .transport
-                .request(
-                    method.clone(),
-                    &format!("/session/{id}{suffix}"),
-                    body.clone(),
-                )
-                .await?;
-            if !is_invalid_session(status, &response) {
-                return Ok((status, response));
+            if let Some(id) = self.ensure_session(recreated).await? {
+                let (status, response) = self
+                    .transport
+                    .request(
+                        method.clone(),
+                        &format!("/session/{id}{suffix}"),
+                        body.clone(),
+                    )
+                    .await?;
+                if !is_invalid_session(status, &response) {
+                    return Ok((status, response));
+                }
+                self.forget_session(&id).await;
             }
-            let mut session = self.session.lock().await;
-            if session.as_ref().is_some_and(|state| state.id == id) {
-                *session = None;
-            }
-            drop(session);
             if recreated {
                 return Err(WdaError::SessionLost);
             }
@@ -409,9 +402,17 @@ impl<T: Transport> Wda<T> {
         }
     }
 
-    /// Returns the current session id. With no session held it joins the one WDA reports as
-    /// active, unless `create_new` is set, and creates one only if there is none.
-    async fn ensure_session(&self, create_new: bool) -> Result<String, WdaError> {
+    async fn forget_session(&self, id: &str) {
+        let mut session = self.session.lock().await;
+        if session.as_ref().is_some_and(|state| state.id == id) {
+            *session = None;
+        }
+    }
+
+    /// Returns the current session id, or `None` if WDA rejected the session while its settings
+    /// were being applied (the session is then forgotten). With no session held it joins the one
+    /// WDA reports as active, unless `create_new` is set, and creates one only if there is none.
+    async fn ensure_session(&self, create_new: bool) -> Result<Option<String>, WdaError> {
         let mut session = self.session.lock().await;
         if session.is_none() {
             let joined = if create_new {
@@ -431,15 +432,22 @@ impl<T: Transport> Wda<T> {
         let state = session.as_mut().expect("the session was just set");
         if !state.settings_applied {
             let body = json!({"settings": {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}});
-            self.call(
-                Method::POST,
-                &format!("/session/{}/appium/settings", state.id),
-                Some(body),
-            )
-            .await?;
+            let (status, response) = self
+                .transport
+                .request(
+                    Method::POST,
+                    &format!("/session/{}/appium/settings", state.id),
+                    Some(body),
+                )
+                .await?;
+            if is_invalid_session(status, &response) {
+                *session = None;
+                return Ok(None);
+            }
+            ensure_success(status, &response)?;
             state.settings_applied = true;
         }
-        Ok(state.id.clone())
+        Ok(Some(state.id.clone()))
     }
 
     async fn create_session(&self) -> Result<String, WdaError> {
@@ -475,10 +483,6 @@ fn wda_error_name(body: &Value) -> Option<&str> {
 
 fn is_invalid_session(status: u16, body: &Value) -> bool {
     status == 404 && wda_error_name(body) == Some("invalid session id")
-}
-
-fn is_no_such_element(status: u16, body: &Value) -> bool {
-    status == 404 && wda_error_name(body) == Some("no such element")
 }
 
 fn ensure_success(status: u16, body: &Value) -> Result<(), WdaError> {

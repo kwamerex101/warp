@@ -20,8 +20,7 @@ pub(crate) struct RecordedRequest {
 struct Expectation {
     method: Method,
     path: String,
-    status: u16,
-    body: Value,
+    result: Result<(u16, Value), WdaError>,
 }
 
 /// Answers requests from a queue of expected `(method, path)` pairs, in order, and records every
@@ -40,11 +39,24 @@ impl ScriptedTransport {
 
     /// Queues the answer to the next request, which must be `method path`.
     pub(crate) fn expect(&self, method: Method, path: &str, status: u16, body: Value) -> &Self {
+        self.expect_result(method, path, Ok((status, body)))
+    }
+
+    /// Queues a transport failure as the answer to the next request, which must be `method path`.
+    pub(crate) fn expect_err(&self, method: Method, path: &str, error: WdaError) -> &Self {
+        self.expect_result(method, path, Err(error))
+    }
+
+    fn expect_result(
+        &self,
+        method: Method,
+        path: &str,
+        result: Result<(u16, Value), WdaError>,
+    ) -> &Self {
         self.expected.lock().unwrap().push_back(Expectation {
             method,
             path: path.to_owned(),
-            status,
-            body,
+            result,
         });
         self
     }
@@ -90,7 +102,7 @@ impl Transport for ScriptedTransport {
         });
         let next = self.expected.lock().unwrap().pop_front();
         match next {
-            Some(e) if e.method == method && e.path == path => Ok((e.status, e.body)),
+            Some(e) if e.method == method && e.path == path => e.result,
             Some(e) => panic!(
                 "unexpected request {method} {path}; next expected was {} {}",
                 e.method, e.path
