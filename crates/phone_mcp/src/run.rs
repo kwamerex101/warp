@@ -405,7 +405,7 @@ async fn tap_once<T: Transport>(
     target: &str,
     confirm: bool,
 ) -> Result<(), TapError> {
-    let found = match find_until(wda, target, TAP_FIND_LIMIT).await? {
+    let mut found = match find_until(wda, target, TAP_FIND_LIMIT).await? {
         Find::One(found) => found,
         Find::None => {
             return Err(StepError::Failed(format!(
@@ -425,11 +425,16 @@ async fn tap_once<T: Transport>(
     if found.matches > 1 {
         let text = shown_text(&found);
         if confirm || is_irreversible(target) || is_irreversible(&text) {
-            return Err(StepError::Abort(format!(
-                "{} identical targets \"{text}\"; use phone_tap with coordinates",
-                found.matches
-            ))
-            .into());
+            match stale_or(wda.single_control(&found.ids).await)? {
+                Some(container) => found.id = container,
+                None => {
+                    return Err(StepError::Abort(format!(
+                        "{} identical targets \"{text}\"; use phone_tap with coordinates",
+                        found.matches
+                    ))
+                    .into());
+                }
+            }
         }
     }
     if !confirm {

@@ -15,6 +15,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const W3C_ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
 const MAX_ERROR_TEXT_CHARS: usize = 300;
 const MAX_LABELS_CHECKED: usize = 5;
+/// Points of slack when deciding that one rectangle holds another.
+const RECT_TOLERANCE: f64 = 1.0;
 const TAP_HOLD_MS: u64 = 50;
 const SWIPE_SECONDS: f64 = 0.3;
 const BACK_EDGE_X: f64 = 2.0;
@@ -144,6 +146,8 @@ pub(crate) struct WdaStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Target {
     pub id: String,
+    /// Every element taken as this target, `id` first.
+    pub ids: Vec<String>,
     /// How many matching elements were taken as this one target because they share its text.
     pub matches: usize,
     /// The label, when the find already read it.
@@ -156,10 +160,33 @@ impl Target {
     pub(crate) fn single(id: &str) -> Self {
         Self {
             id: id.to_owned(),
+            ids: vec![id.to_owned()],
             matches: 1,
             label: None,
             name: None,
         }
+    }
+}
+
+/// An element's rectangle in screen points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    fn area(&self) -> f64 {
+        self.width * self.height
+    }
+
+    fn contains(&self, inner: &Rect) -> bool {
+        inner.x >= self.x - RECT_TOLERANCE
+            && inner.y >= self.y - RECT_TOLERANCE
+            && inner.x + inner.width <= self.x + self.width + RECT_TOLERANCE
+            && inner.y + inner.height <= self.y + self.height + RECT_TOLERANCE
     }
 }
 
@@ -259,6 +286,7 @@ impl<T: Transport> Wda<T> {
                 [] => Find::None,
                 [first, ..] if ids.len() <= MAX_LABELS_CHECKED => Find::One(Target {
                     id: first.clone(),
+                    ids: ids.clone(),
                     matches: ids.len(),
                     label: Some(label.to_owned()),
                     name: None,
@@ -300,6 +328,7 @@ impl<T: Transport> Wda<T> {
             let (label, name) = read.swap_remove(0);
             return Ok(Find::One(Target {
                 id: ids[0].clone(),
+                ids: ids.clone(),
                 matches: ids.len(),
                 label: Some(label),
                 name,
@@ -370,6 +399,49 @@ impl<T: Transport> Wda<T> {
         .map(drop)
     }
 
+    /// The on-screen rectangle of an element.
+    pub(crate) async fn rect(&self, element: &str) -> Result<Rect, WdaError> {
+        let body = self
+            .session_call(Method::GET, &format!("/element/{element}/rect"), None)
+            .await?;
+        let value = &body["value"];
+        match (
+            value["x"].as_f64(),
+            value["y"].as_f64(),
+            value["width"].as_f64(),
+            value["height"].as_f64(),
+        ) {
+            (Some(x), Some(y), Some(width), Some(height)) => Ok(Rect {
+                x,
+                y,
+                width,
+                height,
+            }),
+            _ => Err(malformed(&body)),
+        }
+    }
+
+    /// The id of the one control that `ids` make up, when the largest element's rectangle holds
+    /// all the others, as a button does its own text. `None` when they are separate controls.
+    pub(crate) async fn single_control(&self, ids: &[String]) -> Result<Option<String>, WdaError> {
+        let mut rects = Vec::with_capacity(ids.len());
+        for id in ids {
+            rects.push(self.rect(id).await?);
+        }
+        let container = rects
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.area().total_cmp(&b.area()))
+            .map(|(index, _)| index);
+        Ok(container.and_then(|index| {
+            let outer = &rects[index];
+            rects
+                .iter()
+                .all(|inner| outer.contains(inner))
+                .then(|| ids[index].clone())
+        }))
+    }
+
     pub(crate) async fn tap(&self, x: f64, y: f64) -> Result<(), WdaError> {
         let body = json!({"actions": [{
             "type": "pointer",
@@ -415,8 +487,23 @@ impl<T: Transport> Wda<T> {
         self.drag(from, to).await
     }
 
-    /// Swipes in from the left edge, which iOS treats as the navigation back gesture.
+    /// Goes back by clicking the navigation bar's back button when the screen has exactly one,
+    /// which works where the edge swipe is unreliable. Otherwise, or when that button goes
+    /// stale, swipes in from the left edge, which iOS treats as the navigation back gesture.
     pub(crate) async fn back(&self) -> Result<(), WdaError> {
+        let body = self
+            .session_call(
+                Method::POST,
+                "/elements",
+                Some(using("name == 'BackButton'")),
+            )
+            .await?;
+        if let [only] = element_ids(&body)?.as_slice() {
+            match self.click(only).await {
+                Err(WdaError::StaleElement) => {}
+                result => return result,
+            }
+        }
         let (width, height) = self.window_size().await?;
         self.drag((BACK_EDGE_X, height / 2.0), (width * 0.6, height / 2.0))
             .await
@@ -461,7 +548,7 @@ impl<T: Transport> Wda<T> {
         })
     }
 
-    /// The labels of visible static text and buttons, one per line.
+    /// The labels of on-screen static text and buttons, one per line.
     pub(crate) async fn source_text(&self) -> Result<String, WdaError> {
         let body = self
             .session_call(Method::GET, "/source?format=json", None)
@@ -471,7 +558,7 @@ impl<T: Transport> Wda<T> {
             other => other.clone(),
         };
         let mut labels = Vec::new();
-        collect_labels(&tree, &mut labels);
+        collect_labels(&tree, rect_of(&tree), &mut labels);
         Ok(labels.join("\n"))
     }
 
@@ -672,18 +759,45 @@ fn is_visible(node: &Value) -> bool {
     }
 }
 
-fn collect_labels(node: &Value, labels: &mut Vec<String>) {
+/// A node's `(x, y, width, height)`, when its `rect` is complete.
+fn rect_of(node: &Value) -> Option<[f64; 4]> {
+    let rect = &node["rect"];
+    Some([
+        rect["x"].as_f64()?,
+        rect["y"].as_f64()?,
+        rect["width"].as_f64()?,
+        rect["height"].as_f64()?,
+    ])
+}
+
+fn overlaps(node: &Value, screen: [f64; 4]) -> bool {
+    let Some([x, y, width, height]) = rect_of(node) else {
+        return false;
+    };
+    let [screen_x, screen_y, screen_width, screen_height] = screen;
+    width > 0.0
+        && height > 0.0
+        && x < screen_x + screen_width
+        && x + width > screen_x
+        && y < screen_y + screen_height
+        && y + height > screen_y
+}
+
+/// Some iOS versions report `isVisible` as 0 for rows that are on screen, so the rect is
+/// checked against the screen as well.
+fn collect_labels(node: &Value, screen: Option<[f64; 4]>, labels: &mut Vec<String>) {
     let is_text = matches!(node["type"].as_str(), Some("StaticText" | "Button"));
     if let Some(label) = node["label"].as_str()
         && is_text
-        && is_visible(node)
         && !label.is_empty()
+        && (is_visible(node) || screen.is_some_and(|screen| overlaps(node, screen)))
+        && labels.last().map(String::as_str) != Some(label)
     {
         labels.push(label.to_owned());
     }
     if let Some(children) = node["children"].as_array() {
         for child in children {
-            collect_labels(child, labels);
+            collect_labels(child, screen, labels);
         }
     }
 }

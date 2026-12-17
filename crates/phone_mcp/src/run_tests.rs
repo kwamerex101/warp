@@ -1022,6 +1022,27 @@ fn two_found(transport: &ScriptedTransport) {
     );
 }
 
+fn rect_of(transport: &ScriptedTransport, id: &str, x: f64, y: f64, width: f64, height: f64) {
+    transport.expect(
+        Method::GET,
+        &format!("/session/s1/element/{id}/rect"),
+        200,
+        ok(json!({"x": x, "y": y, "width": width, "height": height})),
+    );
+}
+
+/// Rects for `two_found` that sit side by side, so they are two controls.
+fn side_by_side(transport: &ScriptedTransport) {
+    rect_of(transport, "a", 20.0, 100.0, 150.0, 50.0);
+    rect_of(transport, "b", 200.0, 100.0, 150.0, 50.0);
+}
+
+/// Rects for `two_found` where `a` is the text inside the button `b`.
+fn button_with_text(transport: &ScriptedTransport) {
+    rect_of(transport, "a", 36.0, 110.0, 100.0, 20.0);
+    rect_of(transport, "b", 20.0, 100.0, 362.0, 50.0);
+}
+
 /// Two elements found by a partial match, so their labels are read.
 fn two_found_by_contains(transport: &ScriptedTransport, label: &str) {
     find_empty_queries(transport, 2);
@@ -1043,6 +1064,7 @@ async fn confirmed_tap_on_identical_targets_fails_without_clicking() {
     unlocked(&transport);
     join(&transport);
     two_found(&transport);
+    side_by_side(&transport);
     final_screenshot(&transport);
     let step = Step::Tap {
         target: "Send".to_owned(),
@@ -1067,6 +1089,7 @@ async fn identical_targets_with_an_irreversible_label_fail_without_clicking() {
     unlocked(&transport);
     join(&transport);
     two_found_by_contains(&transport, "Pay now");
+    side_by_side(&transport);
     final_screenshot(&transport);
 
     let (result, wda) = run_simple(transport, vec![tap("Next")]).await;
@@ -1078,6 +1101,57 @@ async fn identical_targets_with_an_irreversible_label_fail_without_clicking() {
         )
     );
     assert!(no_clicks(&wda));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn nested_matches_of_an_irreversible_target_need_confirmation() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    two_found(&transport);
+    button_with_text(&transport);
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![tap("Send")]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::NeedsConfirmation("Send".to_owned())
+    );
+    assert!(no_clicks(&wda));
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_tap_on_nested_matches_clicks_the_container() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    two_found(&transport);
+    button_with_text(&transport);
+    transport.expect(
+        Method::POST,
+        "/session/s1/element/b/click",
+        200,
+        ok(Value::Null),
+    );
+    final_screenshot(&transport);
+    let step = Step::Tap {
+        target: "Send".to_owned(),
+        confirm: true,
+    };
+
+    let (result, wda) = run_simple(transport, vec![step]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    let clicks: Vec<_> = wda
+        .transport()
+        .request_lines()
+        .into_iter()
+        .filter(|line| line.ends_with("/click"))
+        .collect();
+    assert_eq!(clicks, vec!["POST /session/s1/element/b/click".to_owned()]);
     wda.transport().assert_drained();
 }
 
@@ -1153,6 +1227,7 @@ async fn collapsed_irreversible_label_matches_fail_without_clicking() {
     unlocked(&transport);
     join(&transport);
     two_found(&transport);
+    side_by_side(&transport);
     final_screenshot(&transport);
 
     let (result, wda) = run_simple(transport, vec![tap("Pay now")]).await;
@@ -1356,6 +1431,7 @@ async fn back_waits_for_the_transition_before_the_next_read() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
+    find_empty_queries(&transport, 1);
     transport
         .expect(
             Method::GET,
