@@ -407,6 +407,8 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::BackgroundComputerUse,
         #[cfg(feature = "computer_use_mcp")]
         FeatureFlag::ComputerUseMcp,
+        #[cfg(feature = "native_phone")]
+        FeatureFlag::NativePhone,
         #[cfg(feature = "local_claude_codex_child_harnesses")]
         FeatureFlag::LocalClaudeCodexChildHarnesses,
         #[cfg(feature = "local_only_no_account")]

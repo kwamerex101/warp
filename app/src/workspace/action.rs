@@ -397,6 +397,10 @@ pub enum WorkspaceAction {
     BrowserDisconnectAgents,
     /// Stops the browser's Chrome.
     BrowserStop,
+    /// Adds the phone tools to the user's Claude Code and Codex settings.
+    PhoneConnectAgents,
+    /// Removes the phone tools from the user's Claude Code and Codex settings.
+    PhoneDisconnectAgents,
     /// Opens the session history popover, or closes it if it is open.
     ToggleSessionHistory,
     ToggleSessionHistoryShowArchived,
@@ -1120,6 +1124,8 @@ impl WorkspaceAction {
             | BrowserConnectAgents
             | BrowserDisconnectAgents
             | BrowserStop
+            | PhoneConnectAgents
+            | PhoneDisconnectAgents
             | ToggleSessionHistory
             | ToggleSessionHistoryShowArchived
             | ToggleSessionHistoryIdleInWorking

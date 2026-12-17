@@ -35,6 +35,7 @@ pub mod local_control;
 pub mod mcp;
 pub mod memory_store;
 pub mod model;
+pub mod phone_mcp;
 pub mod provider;
 pub mod runner;
 pub mod schedule;
@@ -540,6 +541,11 @@ pub enum WorkerCommand {
     #[cfg(not(target_family = "wasm"))]
     #[clap(hide = true)]
     ComputerUseMcp(computer_use_mcp::ComputerUseMcpArgs),
+
+    /// Serve iPhone control tools to an external agent harness over MCP on stdin/stdout.
+    #[cfg(not(target_family = "wasm"))]
+    #[clap(hide = true)]
+    PhoneMcp(phone_mcp::PhoneMcpArgs),
 
     /// Run a headless ripgrep search worker.
     #[cfg(not(target_family = "wasm"))]

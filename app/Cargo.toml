@@ -316,6 +316,7 @@ build_cache.workspace = true
 cloud_object_persistence.workspace = true
 comfy-table = "7.1.4"
 computer_use_mcp.workspace = true
+phone_mcp.workspace = true
 inquire = "0.9.1"
 diesel = { workspace = true, features = ["sqlite", "chrono"] }
 diesel_migrations = { version = "2.2.0", features = ["sqlite"] }
@@ -806,8 +807,9 @@ list_skills = []
 local_tty = ["warp_terminal/local_tty"]
 local_computer_use = []
 computer_use_mcp = []
+native_phone = []
 local_claude_codex_child_harnesses = []
-local_only_no_account = []
+local_only_no_account = ["native_phone"]
 # This feature is enabled in build.rs when compiling for platforms which
 # have APIs for interacting with a local filesystem.  It can be used to
 # conditionally include dependencies that should only exist in such

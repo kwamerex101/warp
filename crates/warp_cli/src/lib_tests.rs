@@ -27,6 +27,18 @@ fn identifies_worker_subcommands() {
 }
 
 #[test]
+fn parses_phone_mcp_worker() {
+    assert!(is_worker_invocation("phone-mcp"));
+    let args =
+        Args::try_parse_from(["warp", "phone-mcp", "--wda-url", "http://127.0.0.1:9999"]).unwrap();
+    let Some(Command::Worker(WorkerCommand::PhoneMcp(args))) = args.command() else {
+        panic!("expected the phone-mcp worker, got {:?}", args.command());
+    };
+    assert_eq!(args.wda_url, "http://127.0.0.1:9999");
+    assert_eq!(args.settle_ms, 100);
+}
+
+#[test]
 fn parses_computer_use_mcp_worker() {
     use crate::computer_use_mcp::ComputerUseModelFamily;
 

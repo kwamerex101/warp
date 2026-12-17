@@ -15,6 +15,8 @@ mod home;
 mod lightbox_view;
 mod native_modal;
 mod one_time_modal_model;
+#[cfg(target_os = "macos")]
+mod phone_agents;
 mod registry;
 pub mod rewind_confirmation_dialog;
 pub mod sync_inputs;
@@ -833,6 +835,20 @@ pub fn init(app: &mut AppContext) {
             WorkspaceAction::BrowserDisconnectAgents,
         )
         .with_enabled(HeaderToolbarItemKind::is_browser_supported)
+        .with_context_predicate(id!("Workspace")),
+        EditableBinding::new(
+            "workspace:phone_connect_agents",
+            BindingDescription::new("Phone: Connect tools to Claude and Codex"),
+            WorkspaceAction::PhoneConnectAgents,
+        )
+        .with_enabled(|| cfg!(target_os = "macos") && FeatureFlag::NativePhone.is_enabled())
+        .with_context_predicate(id!("Workspace")),
+        EditableBinding::new(
+            "workspace:phone_disconnect_agents",
+            BindingDescription::new("Phone: Disconnect tools from Claude and Codex"),
+            WorkspaceAction::PhoneDisconnectAgents,
+        )
+        .with_enabled(|| cfg!(target_os = "macos") && FeatureFlag::NativePhone.is_enabled())
         .with_context_predicate(id!("Workspace")),
         EditableBinding::new(
             "workspace:browser_stop",
