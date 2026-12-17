@@ -836,24 +836,22 @@ async fn matches_without_label_or_name_are_distinct() {
 }
 
 #[tokio::test]
-async fn return_key_label_queries_only_keyboard_buttons() {
+async fn return_key_labels_query_only_keyboard_buttons() {
     let transport = ScriptedTransport::new();
     join_s1(&transport);
     transport.expect(
         Method::POST,
         "/session/s1/elements",
         200,
-        ok(json!([element("k")])),
+        ok(json!([element("k"), element("m")])),
     );
-    attribute(&transport, "k", "label", "send");
+    attribute(&transport, "k", "label", "done");
+    attribute(&transport, "m", "label", "send");
     transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
     let wda = Wda::new(transport);
 
-    assert_eq!(
-        wda.return_key_label().await.unwrap(),
-        Some("send".to_owned())
-    );
-    assert_eq!(wda.return_key_label().await.unwrap(), None);
+    assert_eq!(wda.return_key_labels().await.unwrap(), ["done", "send"]);
+    assert!(wda.return_key_labels().await.unwrap().is_empty());
 
     let query = wda.transport().requests()[2].body.clone().unwrap();
     assert_eq!(query["using"], "class chain");
@@ -863,6 +861,26 @@ async fn return_key_label_queries_only_keyboard_buttons() {
         "{chain}"
     );
     assert!(chain.contains("label ==[c] 'send'"), "{chain}");
+    wda.transport().assert_drained();
+}
+
+#[tokio::test]
+async fn return_key_labels_read_at_most_five_candidates() {
+    let transport = ScriptedTransport::new();
+    join_s1(&transport);
+    let ids = ["a", "b", "c", "d", "e", "f"];
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(Value::Array(ids.iter().map(|id| element(id)).collect())),
+    );
+    for id in &ids[..5] {
+        attribute(&transport, id, "label", "done");
+    }
+    let wda = Wda::new(transport);
+
+    assert_eq!(wda.return_key_labels().await.unwrap().len(), 5);
     wda.transport().assert_drained();
 }
 

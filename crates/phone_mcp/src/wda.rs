@@ -282,12 +282,13 @@ impl<T: Transport> Wda<T> {
         Ok(Find::Ambiguous(labels))
     }
 
-    /// The label of the on-screen keyboard's return key, or `None` when no keyboard is up.
+    /// The labels of the keys that may be the on-screen keyboard's return key, at most
+    /// five, empty when no keyboard is up.
     ///
     /// One class-chain query limited to the keyboard's buttons finds the key by the titles iOS
-    /// gives it, so the lookup costs one query and one label read instead of reading every key.
-    /// A keyboard in another language matches nothing and is treated as having no return key.
-    pub(crate) async fn return_key_label(&self) -> Result<Option<String>, WdaError> {
+    /// gives it, so the lookup reads a few labels instead of every key's. A keyboard in another
+    /// language matches nothing and is treated as having no return key.
+    pub(crate) async fn return_key_labels(&self) -> Result<Vec<String>, WdaError> {
         let titles = RETURN_KEY_TITLES
             .iter()
             .map(|title| format!("label ==[c] '{title}'"))
@@ -303,10 +304,11 @@ impl<T: Transport> Wda<T> {
                 Some(json!({"using": "class chain", "value": chain})),
             )
             .await?;
-        match element_ids(&body)?.first() {
-            Some(id) => self.label(id).await.map(Some),
-            None => Ok(None),
+        let mut labels = Vec::new();
+        for id in element_ids(&body)?.iter().take(MAX_LABELS_CHECKED) {
+            labels.push(self.label(id).await?);
         }
+        Ok(labels)
     }
 
     /// The accessibility label of an element, empty when it has none.

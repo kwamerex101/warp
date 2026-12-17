@@ -312,8 +312,11 @@ async fn run_step<T: Transport>(
             confirm,
         } => {
             if !confirm
-                && let Some(label) = wda.return_key_label().await?
-                && is_irreversible(&label)
+                && let Some(label) = wda
+                    .return_key_labels()
+                    .await?
+                    .into_iter()
+                    .find(|label| is_irreversible(label))
             {
                 return Err(StepError::NeedsConfirmation(label));
             }
@@ -519,12 +522,9 @@ fn needs_still(step: &Step) -> bool {
         | Step::Key { .. }
         | Step::Swipe(_)
         | Step::Back
-        | Step::Screenshot => true,
-        Step::OpenUrl(_)
-        | Step::Launch(_)
-        | Step::Terminate(_)
-        | Step::Home
-        | Step::WaitFor { .. } => false,
+        | Step::Screenshot
+        | Step::WaitFor { .. } => true,
+        Step::OpenUrl(_) | Step::Launch(_) | Step::Terminate(_) | Step::Home => false,
     }
 }
 

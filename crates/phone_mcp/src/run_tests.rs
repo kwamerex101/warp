@@ -965,15 +965,17 @@ fn key_return(confirm: bool) -> Step {
     }
 }
 
-fn keyboard_return(transport: &ScriptedTransport, label: Option<&str>) {
-    match label {
-        Some(label) => {
-            find_one(transport, "k");
-            label_of(transport, "k", label);
-        }
-        None => {
-            transport.expect(Method::POST, "/session/s1/elements", 200, ok(json!([])));
-        }
+/// Scripts the keyboard query answering one return-key candidate per label, and their label reads.
+fn keyboard_return(transport: &ScriptedTransport, labels: &[&str]) {
+    let ids: Vec<String> = (0..labels.len()).map(|index| format!("k{index}")).collect();
+    transport.expect(
+        Method::POST,
+        "/session/s1/elements",
+        200,
+        ok(Value::Array(ids.iter().map(|id| element(id)).collect())),
+    );
+    for (id, label) in ids.iter().zip(labels) {
+        label_of(transport, id, label);
     }
 }
 
@@ -990,7 +992,7 @@ async fn return_key_labelled_send_needs_confirmation() {
     let transport = ScriptedTransport::new();
     unlocked(&transport);
     join(&transport);
-    keyboard_return(&transport, Some("Send"));
+    keyboard_return(&transport, &["Send"]);
     final_screenshot(&transport);
 
     let (result, wda) = run_simple(transport, vec![key_return(false)]).await;
@@ -1005,19 +1007,53 @@ async fn return_key_labelled_send_needs_confirmation() {
 
 #[tokio::test(start_paused = true)]
 async fn plain_return_key_and_no_keyboard_are_pressed() {
-    for label in [Some("return"), None] {
+    for labels in [&["return"][..], &[]] {
         let transport = ScriptedTransport::new();
         unlocked(&transport);
         join(&transport);
-        keyboard_return(&transport, label);
+        keyboard_return(&transport, labels);
         transport.expect(Method::POST, "/session/s1/wda/keys", 200, ok(Value::Null));
         final_screenshot(&transport);
 
         let (result, wda) = run_simple(transport, vec![key_return(false)]).await;
 
-        assert_eq!(result.status, RunStatus::Done, "{label:?}");
+        assert_eq!(result.status, RunStatus::Done, "{labels:?}");
         wda.transport().assert_drained();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn any_irreversible_return_key_candidate_needs_confirmation() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    keyboard_return(&transport, &["done", "send"]);
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![key_return(false)]).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::NeedsConfirmation("send".to_owned())
+    );
+    assert_eq!(keys_pressed(&wda), 0);
+    wda.transport().assert_drained();
+}
+
+#[tokio::test(start_paused = true)]
+async fn harmless_return_key_candidates_are_pressed() {
+    let transport = ScriptedTransport::new();
+    unlocked(&transport);
+    join(&transport);
+    keyboard_return(&transport, &["done", "return"]);
+    transport.expect(Method::POST, "/session/s1/wda/keys", 200, ok(Value::Null));
+    final_screenshot(&transport);
+
+    let (result, wda) = run_simple(transport, vec![key_return(false)]).await;
+
+    assert_eq!(result.status, RunStatus::Done);
+    assert_eq!(keys_pressed(&wda), 1);
+    wda.transport().assert_drained();
 }
 
 #[tokio::test(start_paused = true)]
@@ -1076,6 +1112,28 @@ async fn final_capture_waits_for_the_last_action_to_settle() {
     assert_eq!(started.elapsed(), SETTLE);
     assert_eq!(result.total_ms, 300);
     assert!(result.capture_ms <= result.total_ms);
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_after_an_action_waits_for_the_settle_deadline() {
+    let wda = Wda::new(EmptyPhone);
+    let dir = tempfile::tempdir().unwrap();
+    let started = tokio::time::Instant::now();
+    let steps = vec![
+        Step::Home,
+        Step::WaitFor {
+            text: "About".to_owned(),
+            timeout: Duration::from_secs(1),
+        },
+    ];
+
+    let result = run(&wda, request(steps), SETTLE, dir.path()).await;
+
+    assert_eq!(
+        result.status,
+        RunStatus::Stuck(StuckReason::SameStepFailedTwice)
+    );
+    assert_eq!(started.elapsed(), SETTLE + Duration::from_secs(2));
 }
 
 #[tokio::test(start_paused = true)]
