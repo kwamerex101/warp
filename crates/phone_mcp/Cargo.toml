@@ -8,9 +8,13 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
 log.workspace = true
+reqwest.workspace = true
 rmcp.workspace = true
-tokio = { workspace = true, features = ["fs", "io-std", "macros", "rt", "signal"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "macros", "rt", "signal", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

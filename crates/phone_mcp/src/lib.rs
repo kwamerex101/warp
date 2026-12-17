@@ -3,6 +3,10 @@
 
 mod server;
 mod stdio;
+#[cfg(test)]
+mod test_util;
+#[allow(dead_code, reason = "the tool layer that consumes the client lands in later tasks")]
+mod wda;
 
 use std::path::PathBuf;
 use std::time::Duration;

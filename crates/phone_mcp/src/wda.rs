@@ -1,0 +1,525 @@
+//! A client for WebDriverAgent's HTTP API.
+
+use std::fmt;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use reqwest::Method;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const W3C_ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
+const MAX_LABELS_CHECKED: usize = 5;
+const TAP_HOLD_MS: u64 = 50;
+const SWIPE_SECONDS: f64 = 0.3;
+const BACK_EDGE_X: f64 = 2.0;
+
+#[derive(Debug)]
+pub(crate) enum WdaError {
+    /// WDA did not answer (connection refused, timeout, broken transport).
+    Unreachable(String),
+    /// WDA answered with an error status or a body this client cannot read.
+    Http { status: u16, body: String },
+    /// The session id was rejected again right after a new session was created.
+    SessionLost,
+}
+
+impl fmt::Display for WdaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreachable(reason) => write!(f, "WebDriverAgent is unreachable: {reason}"),
+            Self::Http { status, body } => {
+                write!(f, "WebDriverAgent returned HTTP {status}: {body}")
+            }
+            Self::SessionLost => write!(f, "the WebDriverAgent session was lost"),
+        }
+    }
+}
+
+impl std::error::Error for WdaError {}
+
+/// Sends one HTTP request to WDA and returns the status code with the JSON body.
+#[async_trait]
+pub(crate) trait Transport: Send + Sync {
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), WdaError>;
+}
+
+pub(crate) struct HttpTransport {
+    base: String,
+    client: reqwest::Client,
+}
+
+impl HttpTransport {
+    pub(crate) fn new(base_url: &str) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .expect("a client with only a timeout configured always builds");
+        Self {
+            base: base_url.trim_end_matches('/').to_owned(),
+            client,
+        }
+    }
+}
+
+#[async_trait]
+impl Transport for HttpTransport {
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), WdaError> {
+        let mut request = self.client.request(method, format!("{}{path}", self.base));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| WdaError::Unreachable(error.to_string()))?;
+        let status = response.status().as_u16();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| WdaError::Unreachable(error.to_string()))?;
+        let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        Ok((status, value))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WdaStatus {
+    pub ready: bool,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Find {
+    One(String),
+    None,
+    /// Several different elements match; holds their distinct labels.
+    Ambiguous(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Button {
+    Home,
+}
+
+/// The direction the finger moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+struct SessionState {
+    id: String,
+    settings_applied: bool,
+}
+
+pub(crate) struct Wda<T: Transport> {
+    transport: T,
+    session: Mutex<Option<SessionState>>,
+}
+
+impl<T: Transport> Wda<T> {
+    pub(crate) fn new(transport: T) -> Self {
+        Self {
+            transport,
+            session: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    pub(crate) async fn status(&self) -> Result<WdaStatus, WdaError> {
+        let body = self.call(Method::GET, "/status", None).await?;
+        Ok(WdaStatus {
+            ready: body["value"]["ready"].as_bool().unwrap_or(false),
+            session_id: body["sessionId"].as_str().map(str::to_owned),
+        })
+    }
+
+    pub(crate) async fn locked(&self) -> Result<bool, WdaError> {
+        let body = self.call(Method::GET, "/wda/locked", None).await?;
+        body["value"].as_bool().ok_or_else(|| malformed(&body))
+    }
+
+    pub(crate) async fn find(&self, text: &str) -> Result<Find, WdaError> {
+        let text = escape_predicate(text);
+        let exact = format!("label == '{text}' OR name == '{text}' OR value == '{text}'");
+        let (status, body) = self
+            .session_raw(Method::POST, "/element", Some(using(&exact)))
+            .await?;
+        if is_no_such_element(status, &body) {
+            return self.find_containing(&text).await;
+        }
+        ensure_success(status, &body)?;
+        element_id(&body["value"])
+            .map(Find::One)
+            .ok_or_else(|| malformed(&body))
+    }
+
+    async fn find_containing(&self, escaped: &str) -> Result<Find, WdaError> {
+        let contains = format!("label CONTAINS[c] '{escaped}' OR name CONTAINS[c] '{escaped}'");
+        let body = self
+            .session_call(Method::POST, "/elements", Some(using(&contains)))
+            .await?;
+        let ids: Vec<String> = body["value"]
+            .as_array()
+            .ok_or_else(|| malformed(&body))?
+            .iter()
+            .map(|element| element_id(element).ok_or_else(|| malformed(&body)))
+            .collect::<Result<_, _>>()?;
+        match ids.as_slice() {
+            [] => return Ok(Find::None),
+            [only] => return Ok(Find::One(only.clone())),
+            _ => {}
+        }
+
+        let mut labels = Vec::new();
+        for id in ids.iter().take(MAX_LABELS_CHECKED) {
+            let body = self
+                .session_call(Method::GET, &format!("/element/{id}/attribute/label"), None)
+                .await?;
+            labels.push(body["value"].as_str().unwrap_or_default().to_owned());
+        }
+        let mut distinct: Vec<String> = Vec::new();
+        for label in labels {
+            if !distinct
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(&label))
+            {
+                distinct.push(label);
+            }
+        }
+        if ids.len() <= MAX_LABELS_CHECKED && distinct.len() == 1 {
+            Ok(Find::One(ids[0].clone()))
+        } else {
+            Ok(Find::Ambiguous(distinct))
+        }
+    }
+
+    pub(crate) async fn click(&self, element: &str) -> Result<(), WdaError> {
+        self.session_call(
+            Method::POST,
+            &format!("/element/{element}/click"),
+            Some(json!({})),
+        )
+        .await
+        .map(drop)
+    }
+
+    pub(crate) async fn tap(&self, x: f64, y: f64) -> Result<(), WdaError> {
+        let body = json!({"actions": [{
+            "type": "pointer",
+            "id": "finger1",
+            "parameters": {"pointerType": "touch"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, "x": x, "y": y},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pause", "duration": TAP_HOLD_MS},
+                {"type": "pointerUp", "button": 0},
+            ],
+        }]});
+        self.session_call(Method::POST, "/actions", Some(body))
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn type_text(&self, text: &str) -> Result<(), WdaError> {
+        let keys: Vec<String> = text.chars().map(String::from).collect();
+        self.session_call(Method::POST, "/wda/keys", Some(json!({"value": keys})))
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn press(&self, button: Button) -> Result<(), WdaError> {
+        match button {
+            Button::Home => self
+                .call(Method::POST, "/wda/homescreen", None)
+                .await
+                .map(drop),
+        }
+    }
+
+    pub(crate) async fn swipe(&self, direction: Direction) -> Result<(), WdaError> {
+        let (width, height) = self.window_size().await?;
+        let (mid_x, mid_y) = (width / 2.0, height / 2.0);
+        let (from, to) = match direction {
+            Direction::Up => ((mid_x, height * 0.8), (mid_x, height * 0.2)),
+            Direction::Down => ((mid_x, height * 0.2), (mid_x, height * 0.8)),
+            Direction::Left => ((width * 0.8, mid_y), (width * 0.2, mid_y)),
+            Direction::Right => ((width * 0.2, mid_y), (width * 0.8, mid_y)),
+        };
+        self.drag(from, to).await
+    }
+
+    /// Swipes in from the left edge, which iOS treats as the navigation back gesture.
+    pub(crate) async fn back(&self) -> Result<(), WdaError> {
+        let (width, height) = self.window_size().await?;
+        self.drag((BACK_EDGE_X, height / 2.0), (width * 0.6, height / 2.0))
+            .await
+    }
+
+    pub(crate) async fn open_url(&self, url: &str) -> Result<(), WdaError> {
+        self.session_call(Method::POST, "/url", Some(json!({"url": url})))
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn launch(&self, bundle_id: &str) -> Result<(), WdaError> {
+        self.session_call(
+            Method::POST,
+            "/wda/apps/launch",
+            Some(json!({"bundleId": bundle_id})),
+        )
+        .await
+        .map(drop)
+    }
+
+    pub(crate) async fn terminate(&self, bundle_id: &str) -> Result<(), WdaError> {
+        self.session_call(
+            Method::POST,
+            "/wda/apps/terminate",
+            Some(json!({"bundleId": bundle_id})),
+        )
+        .await
+        .map(drop)
+    }
+
+    pub(crate) async fn screenshot_png(&self) -> Result<Vec<u8>, WdaError> {
+        let body = self.call(Method::GET, "/screenshot", None).await?;
+        let encoded: String = body["value"]
+            .as_str()
+            .ok_or_else(|| malformed(&body))?
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        STANDARD.decode(encoded).map_err(|error| WdaError::Http {
+            status: 200,
+            body: format!("screenshot is not valid base64: {error}"),
+        })
+    }
+
+    /// The labels of visible static text and buttons, one per line.
+    pub(crate) async fn source_text(&self) -> Result<String, WdaError> {
+        let body = self
+            .session_call(Method::GET, "/source?format=json", None)
+            .await?;
+        let tree = match &body["value"] {
+            Value::String(text) => serde_json::from_str(text).map_err(|_| malformed(&body))?,
+            other => other.clone(),
+        };
+        let mut labels = Vec::new();
+        collect_labels(&tree, &mut labels);
+        Ok(labels.join("\n"))
+    }
+
+    async fn window_size(&self) -> Result<(f64, f64), WdaError> {
+        let body = self.session_call(Method::GET, "/window/size", None).await?;
+        let size = &body["value"];
+        match (size["width"].as_f64(), size["height"].as_f64()) {
+            (Some(width), Some(height)) => Ok((width, height)),
+            _ => Err(malformed(&body)),
+        }
+    }
+
+    async fn drag(&self, from: (f64, f64), to: (f64, f64)) -> Result<(), WdaError> {
+        let body = json!({
+            "fromX": from.0, "fromY": from.1, "toX": to.0, "toY": to.1, "duration": SWIPE_SECONDS,
+        });
+        self.session_call(Method::POST, "/wda/dragfromtoforduration", Some(body))
+            .await
+            .map(drop)
+    }
+
+    /// A request outside any session.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, WdaError> {
+        let (status, body) = self.transport.request(method, path, body).await?;
+        ensure_success(status, &body)?;
+        Ok(body)
+    }
+
+    async fn session_call(
+        &self,
+        method: Method,
+        suffix: &str,
+        body: Option<Value>,
+    ) -> Result<Value, WdaError> {
+        let (status, body) = self.session_raw(method, suffix, body).await?;
+        ensure_success(status, &body)?;
+        Ok(body)
+    }
+
+    /// Sends `/session/{id}{suffix}`, re-creating the session once if WDA says it is gone.
+    async fn session_raw(
+        &self,
+        method: Method,
+        suffix: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), WdaError> {
+        let mut recreated = false;
+        loop {
+            let id = self.ensure_session(recreated).await?;
+            let (status, response) = self
+                .transport
+                .request(
+                    method.clone(),
+                    &format!("/session/{id}{suffix}"),
+                    body.clone(),
+                )
+                .await?;
+            if !is_invalid_session(status, &response) {
+                return Ok((status, response));
+            }
+            let mut session = self.session.lock().await;
+            if session.as_ref().is_some_and(|state| state.id == id) {
+                *session = None;
+            }
+            drop(session);
+            if recreated {
+                return Err(WdaError::SessionLost);
+            }
+            recreated = true;
+        }
+    }
+
+    /// Returns the current session id. With no session held it joins the one WDA reports as
+    /// active, unless `create_new` is set, and creates one only if there is none.
+    async fn ensure_session(&self, create_new: bool) -> Result<String, WdaError> {
+        let mut session = self.session.lock().await;
+        if session.is_none() {
+            let joined = if create_new {
+                None
+            } else {
+                self.status().await?.session_id
+            };
+            let id = match joined {
+                Some(id) => id,
+                None => self.create_session().await?,
+            };
+            *session = Some(SessionState {
+                id,
+                settings_applied: false,
+            });
+        }
+        let state = session.as_mut().expect("the session was just set");
+        if !state.settings_applied {
+            let body = json!({"settings": {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}});
+            self.call(
+                Method::POST,
+                &format!("/session/{}/appium/settings", state.id),
+                Some(body),
+            )
+            .await?;
+            state.settings_applied = true;
+        }
+        Ok(state.id.clone())
+    }
+
+    async fn create_session(&self) -> Result<String, WdaError> {
+        let body = json!({"capabilities": {"alwaysMatch": {}}});
+        let response = self.call(Method::POST, "/session", Some(body)).await?;
+        response["value"]["sessionId"]
+            .as_str()
+            .or_else(|| response["sessionId"].as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| malformed(&response))
+    }
+}
+
+fn using(predicate: &str) -> Value {
+    json!({"using": "predicate string", "value": predicate})
+}
+
+/// Escapes for a single-quoted NSPredicate string literal.
+fn escape_predicate(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+fn element_id(element: &Value) -> Option<String> {
+    element[W3C_ELEMENT_KEY]
+        .as_str()
+        .or_else(|| element["ELEMENT"].as_str())
+        .map(str::to_owned)
+}
+
+fn wda_error_name(body: &Value) -> Option<&str> {
+    body["value"]["error"].as_str()
+}
+
+fn is_invalid_session(status: u16, body: &Value) -> bool {
+    status == 404 && wda_error_name(body) == Some("invalid session id")
+}
+
+fn is_no_such_element(status: u16, body: &Value) -> bool {
+    status == 404 && wda_error_name(body) == Some("no such element")
+}
+
+fn ensure_success(status: u16, body: &Value) -> Result<(), WdaError> {
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(WdaError::Http {
+            status,
+            body: body.to_string(),
+        })
+    }
+}
+
+fn malformed(body: &Value) -> WdaError {
+    WdaError::Http {
+        status: 200,
+        body: format!("unexpected response: {body}"),
+    }
+}
+
+fn is_visible(node: &Value) -> bool {
+    match &node["isVisible"] {
+        Value::Bool(visible) => *visible,
+        Value::String(visible) => visible == "1" || visible == "true",
+        Value::Number(visible) => visible.as_i64() == Some(1),
+        Value::Null | Value::Array(_) | Value::Object(_) => false,
+    }
+}
+
+fn collect_labels(node: &Value, labels: &mut Vec<String>) {
+    let is_text = matches!(node["type"].as_str(), Some("StaticText" | "Button"));
+    if let Some(label) = node["label"].as_str()
+        && is_text
+        && is_visible(node)
+        && !label.is_empty()
+    {
+        labels.push(label.to_owned());
+    }
+    if let Some(children) = node["children"].as_array() {
+        for child in children {
+            collect_labels(child, labels);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "wda_tests.rs"]
+mod tests;

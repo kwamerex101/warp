@@ -10286,9 +10286,13 @@ name = "phone_mcp"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "base64 0.22.1",
  "libc",
  "log",
+ "reqwest",
  "rmcp",
+ "serde_json",
  "tokio",
 ]
 
