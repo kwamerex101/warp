@@ -10288,11 +10288,14 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "image",
  "libc",
  "log",
  "reqwest",
  "rmcp",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

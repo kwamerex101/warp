@@ -1,0 +1,413 @@
+//! The loop that carries out a list of steps on the phone and reports how it went.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::capture::{slug, to_jpeg, unix_millis};
+use crate::guards::{Progress, StuckReason, is_irreversible};
+use crate::steps::{Key, Step};
+use crate::wda::{Button, Find, Transport, Wda, WdaError};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(150);
+const TAP_FIND_LIMIT: Duration = Duration::from_secs(5);
+const FINAL_CAPTURE_LIMIT: Duration = Duration::from_secs(10);
+
+pub(crate) struct RunRequest {
+    pub goal: String,
+    pub steps: Vec<Step>,
+    pub max_steps: usize,
+    pub timeout: Duration,
+    pub include_text: bool,
+    pub full_screenshot: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunStatus {
+    Done,
+    Stuck(StuckReason),
+    Failed(String),
+    NeedsSetup(String),
+    NeedsConfirmation(String),
+}
+
+impl RunStatus {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Stuck(_) => "stuck",
+            Self::Failed(_) => "failed",
+            Self::NeedsSetup(_) => "needs_setup",
+            Self::NeedsConfirmation(_) => "needs_confirmation",
+        }
+    }
+
+    pub(crate) fn reason(&self) -> Option<String> {
+        match self {
+            Self::Done => None,
+            Self::Stuck(reason) => Some(reason.to_string()),
+            Self::Failed(reason) | Self::NeedsSetup(reason) | Self::NeedsConfirmation(reason) => {
+                Some(reason.clone())
+            }
+        }
+    }
+}
+
+impl Serialize for RunStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let reason = self.reason();
+        let mut map = serializer.serialize_map(Some(1 + usize::from(reason.is_some())))?;
+        map.serialize_entry("status", self.as_str())?;
+        if let Some(reason) = reason {
+            map.serialize_entry("reason", &reason)?;
+        }
+        map.end()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct StepLog {
+    pub index: usize,
+    pub step: String,
+    /// "find" when the step located an element by its text, "rule" for a fixed action.
+    pub way: &'static str,
+    pub ms: u64,
+    pub ok: bool,
+    pub detail: String,
+}
+
+pub(crate) struct RunResult {
+    pub status: RunStatus,
+    pub steps: Vec<StepLog>,
+    pub final_jpeg: Option<Vec<u8>>,
+    pub final_png: Option<Vec<u8>>,
+    pub screenshots: Vec<PathBuf>,
+    pub text: Option<String>,
+}
+
+enum StepError {
+    /// The run cannot continue: WebDriverAgent is gone.
+    Fatal(String),
+    Failed(String),
+    NeedsConfirmation(String),
+}
+
+impl From<WdaError> for StepError {
+    fn from(error: WdaError) -> Self {
+        match error {
+            WdaError::Unreachable(_) => Self::Fatal(error.to_string()),
+            WdaError::SessionLost => Self::Fatal(
+                "WebDriverAgent session lost: it kept rejecting a fresh session".to_owned(),
+            ),
+            WdaError::Http { .. } | WdaError::Malformed(_) => Self::Failed(error.to_string()),
+        }
+    }
+}
+
+/// What the run has produced so far, kept outside the run future so a timeout cannot lose it.
+struct Recorder {
+    steps: Vec<StepLog>,
+    screenshots: Vec<PathBuf>,
+    folder: PathBuf,
+}
+
+pub(crate) async fn run<T: Transport>(
+    wda: &Wda<T>,
+    req: RunRequest,
+    settle: Duration,
+    runs_dir: &Path,
+) -> RunResult {
+    let mut recorder = Recorder {
+        steps: Vec::new(),
+        screenshots: Vec::new(),
+        folder: runs_dir.join(format!("{}-{}", slug(&req.goal), unix_millis())),
+    };
+    let status = match timeout(req.timeout, drive(wda, &req, settle, &mut recorder)).await {
+        Ok(status) => status,
+        Err(_) => RunStatus::Failed(format!("timed out after {} s", req.timeout.as_secs_f64())),
+    };
+
+    let capture = match status {
+        RunStatus::NeedsSetup(_) => FinalCapture::default(),
+        RunStatus::Done
+        | RunStatus::Stuck(_)
+        | RunStatus::Failed(_)
+        | RunStatus::NeedsConfirmation(_) => {
+            let keep_png = req.full_screenshot || status != RunStatus::Done;
+            match timeout(FINAL_CAPTURE_LIMIT, capture_final(wda, &req, keep_png)).await {
+                Ok(capture) => capture,
+                Err(_) => {
+                    log::warn!("capturing the final screen timed out");
+                    FinalCapture::default()
+                }
+            }
+        }
+    };
+
+    RunResult {
+        status,
+        steps: recorder.steps,
+        final_jpeg: capture.jpeg,
+        final_png: capture.png,
+        screenshots: recorder.screenshots,
+        text: capture.text,
+    }
+}
+
+async fn drive<T: Transport>(
+    wda: &Wda<T>,
+    req: &RunRequest,
+    settle: Duration,
+    recorder: &mut Recorder,
+) -> RunStatus {
+    match wda.locked().await {
+        Ok(true) => return RunStatus::NeedsSetup("unlock the phone".to_owned()),
+        Ok(false) => {}
+        Err(error) => {
+            return match StepError::from(error) {
+                StepError::Fatal(message) | StepError::Failed(message) => {
+                    RunStatus::Failed(message)
+                }
+                StepError::NeedsConfirmation(label) => RunStatus::NeedsConfirmation(label),
+            };
+        }
+    }
+    if req.steps.len() > req.max_steps {
+        return RunStatus::Failed(format!(
+            "too many steps: {} > {}",
+            req.steps.len(),
+            req.max_steps
+        ));
+    }
+
+    let mut progress = Progress::new();
+    for (position, step) in req.steps.iter().enumerate() {
+        let index = position + 1;
+        loop {
+            let started = Instant::now();
+            let outcome = run_step(wda, step, recorder).await;
+            let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let mut log = StepLog {
+                index,
+                step: describe(step),
+                way: way(step),
+                ms,
+                ok: outcome.is_ok(),
+                detail: String::new(),
+            };
+            match outcome {
+                Ok(()) => {
+                    recorder.steps.push(log);
+                    if acts(step) {
+                        sleep(settle).await;
+                    }
+                    break;
+                }
+                Err(StepError::NeedsConfirmation(label)) => {
+                    log.detail = format!("needs confirmation to tap \"{label}\"");
+                    recorder.steps.push(log);
+                    return RunStatus::NeedsConfirmation(label);
+                }
+                Err(StepError::Fatal(message)) => {
+                    log.detail.clone_from(&message);
+                    recorder.steps.push(log);
+                    return RunStatus::Failed(message);
+                }
+                Err(StepError::Failed(message)) => {
+                    log.detail = message;
+                    recorder.steps.push(log);
+                    if let Some(reason) = progress.step_failed(index) {
+                        return RunStatus::Stuck(reason);
+                    }
+                    sleep(settle).await;
+                }
+            }
+        }
+    }
+    RunStatus::Done
+}
+
+async fn run_step<T: Transport>(
+    wda: &Wda<T>,
+    step: &Step,
+    recorder: &mut Recorder,
+) -> Result<(), StepError> {
+    match step {
+        Step::OpenUrl(url) => wda.open_url(url).await?,
+        Step::Launch(bundle_id) => wda.launch(bundle_id).await?,
+        Step::Terminate(bundle_id) => wda.terminate(bundle_id).await?,
+        Step::Tap { target, confirm } => tap(wda, target, *confirm).await?,
+        Step::Type(text) => wda.type_text(text).await?,
+        Step::Key(Key::Return) => wda.type_text("\n").await?,
+        Step::Key(Key::Delete) => wda.type_text("\u{8}").await?,
+        Step::Home => wda.press(Button::Home).await?,
+        Step::Back => wda.back().await?,
+        Step::Swipe(direction) => wda.swipe(*direction).await?,
+        Step::WaitFor { text, timeout } => match find_until(wda, text, *timeout).await? {
+            Find::One(_) | Find::Ambiguous(_) => {}
+            Find::None => {
+                return Err(StepError::Failed(format!(
+                    "\"{text}\" did not appear within {} s",
+                    timeout.as_secs_f64()
+                )));
+            }
+        },
+        Step::Screenshot => save_screenshot(wda, recorder).await?,
+    }
+    Ok(())
+}
+
+async fn tap<T: Transport>(wda: &Wda<T>, target: &str, confirm: bool) -> Result<(), StepError> {
+    let element = match find_until(wda, target, TAP_FIND_LIMIT).await? {
+        Find::One(element) => element,
+        Find::None => {
+            return Err(StepError::Failed(format!(
+                "\"{target}\" not found within {} s",
+                TAP_FIND_LIMIT.as_secs()
+            )));
+        }
+        Find::Ambiguous(labels) => {
+            return Err(StepError::Failed(format!(
+                "\"{target}\" matches several elements: {}",
+                labels.join(", ")
+            )));
+        }
+    };
+    if !confirm {
+        let label = wda.label(&element).await?;
+        if is_irreversible(target) || is_irreversible(&label) {
+            let reported = if label.is_empty() { target } else { &label };
+            return Err(StepError::NeedsConfirmation(reported.to_owned()));
+        }
+    }
+    wda.click(&element).await?;
+    Ok(())
+}
+
+/// Polls for `text` until it is on screen or `limit` has passed, returning `Find::None` then.
+/// Ambiguity is returned at once rather than polled away.
+async fn find_until<T: Transport>(
+    wda: &Wda<T>,
+    text: &str,
+    limit: Duration,
+) -> Result<Find, StepError> {
+    let started = Instant::now();
+    loop {
+        match wda.find(text).await? {
+            Find::None => {}
+            found @ (Find::One(_) | Find::Ambiguous(_)) => return Ok(found),
+        }
+        let remaining = limit.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Ok(Find::None);
+        }
+        sleep(POLL_INTERVAL.min(remaining)).await;
+    }
+}
+
+async fn save_screenshot<T: Transport>(
+    wda: &Wda<T>,
+    recorder: &mut Recorder,
+) -> Result<(), StepError> {
+    let png = wda.screenshot_png().await?;
+    tokio::fs::create_dir_all(&recorder.folder)
+        .await
+        .map_err(|error| StepError::Failed(format!("cannot create the run folder: {error}")))?;
+    let path = recorder
+        .folder
+        .join(format!("{:02}.png", recorder.screenshots.len() + 1));
+    tokio::fs::write(&path, png)
+        .await
+        .map_err(|error| StepError::Failed(format!("cannot write {}: {error}", path.display())))?;
+    recorder.screenshots.push(path);
+    Ok(())
+}
+
+fn describe(step: &Step) -> String {
+    match step {
+        Step::OpenUrl(url) => format!("open_url {url}"),
+        Step::Launch(bundle_id) => format!("launch {bundle_id}"),
+        Step::Terminate(bundle_id) => format!("terminate {bundle_id}"),
+        Step::Tap { target, .. } => format!("tap \"{target}\""),
+        // The text may be a secret, so only its length is recorded.
+        Step::Type(text) => format!("type ({} characters)", text.chars().count()),
+        Step::Key(Key::Return) => "key return".to_owned(),
+        Step::Key(Key::Delete) => "key delete".to_owned(),
+        Step::Home => "home".to_owned(),
+        Step::Back => "back".to_owned(),
+        Step::Swipe(direction) => format!("swipe {direction:?}").to_lowercase(),
+        Step::WaitFor { text, .. } => format!("wait_for \"{text}\""),
+        Step::Screenshot => "screenshot".to_owned(),
+    }
+}
+
+fn way(step: &Step) -> &'static str {
+    match step {
+        Step::Tap { .. } | Step::WaitFor { .. } => "find",
+        Step::OpenUrl(_)
+        | Step::Launch(_)
+        | Step::Terminate(_)
+        | Step::Type(_)
+        | Step::Key(_)
+        | Step::Home
+        | Step::Back
+        | Step::Swipe(_)
+        | Step::Screenshot => "rule",
+    }
+}
+
+/// Whether the step changes what is on screen, so the phone needs time to settle after it.
+fn acts(step: &Step) -> bool {
+    match step {
+        Step::WaitFor { .. } | Step::Screenshot => false,
+        Step::OpenUrl(_)
+        | Step::Launch(_)
+        | Step::Terminate(_)
+        | Step::Tap { .. }
+        | Step::Type(_)
+        | Step::Key(_)
+        | Step::Home
+        | Step::Back
+        | Step::Swipe(_) => true,
+    }
+}
+
+#[derive(Default)]
+struct FinalCapture {
+    jpeg: Option<Vec<u8>>,
+    png: Option<Vec<u8>>,
+    text: Option<String>,
+}
+
+async fn capture_final<T: Transport>(
+    wda: &Wda<T>,
+    req: &RunRequest,
+    keep_png: bool,
+) -> FinalCapture {
+    let mut capture = FinalCapture::default();
+    match wda.screenshot_png().await {
+        Ok(png) => {
+            match to_jpeg(&png) {
+                Ok(jpeg) => capture.jpeg = Some(jpeg),
+                Err(error) => log::warn!("cannot encode the final screenshot: {error}"),
+            }
+            if keep_png {
+                capture.png = Some(png);
+            }
+        }
+        Err(error) => log::warn!("cannot capture the final screenshot: {error}"),
+    }
+    if req.include_text {
+        match wda.source_text().await {
+            Ok(text) => capture.text = Some(text),
+            Err(error) => log::warn!("cannot read the final screen text: {error}"),
+        }
+    }
+    capture
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

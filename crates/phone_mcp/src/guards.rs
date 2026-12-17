@@ -110,6 +110,10 @@ impl Progress {
         (*count >= FAILURES_BEFORE_STUCK).then_some(StuckReason::SameStepFailedTwice)
     }
 
+    #[allow(
+        dead_code,
+        reason = "taps click elements by id, so no coordinates reach the run loop yet"
+    )]
     pub(crate) fn tapped(&mut self, x: f64, y: f64) -> Option<StuckReason> {
         match self.tap_origin {
             Some((ox, oy)) if (x - ox).hypot(y - oy) <= SAME_PLACE_RADIUS => {

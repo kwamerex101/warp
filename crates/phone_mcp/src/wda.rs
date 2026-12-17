@@ -195,10 +195,7 @@ impl<T: Transport> Wda<T> {
 
         let mut labels = Vec::new();
         for id in ids.iter().take(MAX_LABELS_CHECKED) {
-            let body = self
-                .session_call(Method::GET, &format!("/element/{id}/attribute/label"), None)
-                .await?;
-            labels.push(body["value"].as_str().unwrap_or_default().to_owned());
+            labels.push(self.label(id).await?);
         }
         let mut distinct: Vec<String> = Vec::new();
         for label in labels {
@@ -214,6 +211,18 @@ impl<T: Transport> Wda<T> {
         } else {
             Ok(Find::Ambiguous(distinct))
         }
+    }
+
+    /// The accessibility label of an element, empty when it has none.
+    pub(crate) async fn label(&self, element: &str) -> Result<String, WdaError> {
+        let body = self
+            .session_call(
+                Method::GET,
+                &format!("/element/{element}/attribute/label"),
+                None,
+            )
+            .await?;
+        Ok(body["value"].as_str().unwrap_or_default().to_owned())
     }
 
     pub(crate) async fn click(&self, element: &str) -> Result<(), WdaError> {
