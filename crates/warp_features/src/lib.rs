@@ -597,6 +597,9 @@ pub enum FeatureFlag {
     /// Exposes computer use to third-party agent harnesses through a stdio MCP server.
     ComputerUseMcp,
 
+    /// Lets an agent drive a connected iPhone through a stdio MCP server.
+    NativePhone,
+
     /// Enables video recording of computer-use sessions for cloud agents.
     VideoRecording,
 

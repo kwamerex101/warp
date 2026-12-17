@@ -927,6 +927,8 @@ fn run_worker_command(worker: &warp_cli::WorkerCommand) -> Result<()> {
         #[cfg(not(target_family = "wasm"))]
         warp_cli::WorkerCommand::ComputerUseMcp(args) => run_computer_use_mcp(args),
         #[cfg(not(target_family = "wasm"))]
+        warp_cli::WorkerCommand::PhoneMcp(args) => run_phone_mcp(args),
+        #[cfg(not(target_family = "wasm"))]
         warp_cli::WorkerCommand::RipgrepSearch {
             parent,
             ignore_case,
@@ -1008,6 +1010,28 @@ fn run_computer_use_mcp(args: &warp_cli::computer_use_mcp::ComputerUseMcpArgs) -
         recording,
         recording_end_card: FeatureFlag::VideoRecordingEndCard.is_enabled(),
         screenshots: run.map(|(cli, run_id)| ScreenshotDestination { cli, run_id }),
+    })
+}
+
+/// Serves iPhone control tools to an external agent harness over MCP on stdin/stdout.
+#[cfg(not(target_family = "wasm"))]
+fn run_phone_mcp(args: &warp_cli::phone_mcp::PhoneMcpArgs) -> Result<()> {
+    if !FeatureFlag::NativePhone.is_enabled() {
+        return Err(anyhow!("The phone MCP server is not enabled in this build"));
+    }
+    // Stdout is the protocol channel, so log to stderr. No crash reporting, no initialize_app.
+    warp_logging::init(warp_logging::LogConfig {
+        frontend: LogFrontend::Cli,
+        log_destination: Some(LogDestination::Stderr),
+        ..Default::default()
+    })?;
+    phone_mcp::run_stdio(phone_mcp::PhoneMcpConfig {
+        wda_url: args.wda_url.clone(),
+        settle: std::time::Duration::from_millis(args.settle_ms),
+        runs_dir: args
+            .runs_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("lazy-terminal-phone-runs")),
     })
 }
 
