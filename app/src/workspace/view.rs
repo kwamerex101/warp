@@ -20,6 +20,8 @@ pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
 #[cfg(target_os = "macos")]
 pub(crate) mod linear;
+#[cfg(target_os = "macos")]
+pub(crate) mod notes;
 pub(crate) mod onboarding;
 pub(crate) mod openwarp_launch_modal;
 pub(crate) mod orchestration_launch_modal;
@@ -703,6 +705,7 @@ pub(crate) const TOGGLE_RIGHT_PANEL_BINDING_NAME: &str = "workspace:toggle_right
 pub(crate) const TOGGLE_IMIRROR_PANEL_BINDING_NAME: &str = "workspace:toggle_imirror_panel";
 pub(crate) const TOGGLE_AI_STATS_PANEL_BINDING_NAME: &str = "workspace:toggle_ai_stats_panel";
 pub(crate) const TOGGLE_LINEAR_PANEL_BINDING_NAME: &str = "workspace:toggle_linear_panel";
+pub(crate) const TOGGLE_NOTES_PANEL_BINDING_NAME: &str = "workspace:toggle_notes_panel";
 pub(crate) const TOGGLE_BROWSER_PANEL_BINDING_NAME: &str = "workspace:toggle_browser_panel";
 pub(crate) const TOGGLE_SESSION_HISTORY_BINDING_NAME: &str = "workspace:toggle_session_history";
 pub(crate) const TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME: &str =
@@ -10204,12 +10207,17 @@ impl Workspace {
             target.is_some()
         });
         if !inserted {
-            let id = text.trim().to_string();
+            /// Longest single-line text the toast quotes back.
+            const MAX_TOAST_TEXT_CHARS: usize = 40;
+            let trimmed = text.trim();
+            let message =
+                if trimmed.chars().count() <= MAX_TOAST_TEXT_CHARS && !trimmed.contains('\n') {
+                    format!("Copied {trimmed} to the clipboard")
+                } else {
+                    "Copied to the clipboard".to_string()
+                };
             ctx.clipboard().write(ClipboardContent::plain_text(text));
-            self.show_panel_toast(
-                DismissibleToast::default(format!("Copied {id} to the clipboard")),
-                ctx,
-            );
+            self.show_panel_toast(DismissibleToast::default(message), ctx);
         }
     }
 
@@ -10224,13 +10232,14 @@ impl Workspace {
         });
     }
 
-    /// Shows `mode` (iMirror, AI stats, Linear or the browser) in the right panel, or closes the panel if it already
-    /// shows `mode`.
+    /// Shows `mode` (iMirror, AI stats, Linear, notes or the browser) in the right panel, or closes
+    /// the panel if it already shows `mode`.
     fn toggle_mode_panel(&mut self, mode: RightPanelMode, ctx: &mut ViewContext<Self>) {
         let is_supported = match mode {
             RightPanelMode::IMirror => HeaderToolbarItemKind::is_imirror_supported(),
             RightPanelMode::AiStats => HeaderToolbarItemKind::is_ai_stats_supported(),
             RightPanelMode::Linear => HeaderToolbarItemKind::is_linear_supported(),
+            RightPanelMode::Notes => HeaderToolbarItemKind::is_notes_supported(),
             RightPanelMode::Browser => HeaderToolbarItemKind::is_browser_supported(),
             RightPanelMode::CodeReview => false,
         };
@@ -10262,6 +10271,7 @@ impl Workspace {
             RightPanelMode::IMirror
             | RightPanelMode::AiStats
             | RightPanelMode::Linear
+            | RightPanelMode::Notes
             | RightPanelMode::Browser => false,
         };
         self.right_panel_view.update(ctx, |view, ctx| {
@@ -21494,6 +21504,14 @@ impl Workspace {
         self.render_mode_panel_button(RightPanelMode::Linear, icon, appearance, ctx)
     }
 
+    fn render_notes_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let icon = Icon::Notebook
+            .to_warpui_icon(theme.sub_text_color(theme.background()))
+            .finish();
+        self.render_mode_panel_button(RightPanelMode::Notes, icon, appearance, ctx)
+    }
+
     fn render_browser_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
         let theme = appearance.theme();
         if browser::chrome::find_chrome().is_some() {
@@ -21540,6 +21558,12 @@ impl Workspace {
                 TOGGLE_LINEAR_PANEL_BINDING_NAME,
                 &self.mouse_states.linear_icon,
                 WorkspaceAction::ToggleLinearPanel,
+            ),
+            RightPanelMode::Notes => (
+                "Notes",
+                TOGGLE_NOTES_PANEL_BINDING_NAME,
+                &self.mouse_states.notes_icon,
+                WorkspaceAction::ToggleNotesPanel,
             ),
             RightPanelMode::Browser => (
                 "Browser",
@@ -22087,6 +22111,7 @@ impl Workspace {
             HeaderToolbarItemKind::IMirror => self.render_imirror_button(appearance, ctx),
             HeaderToolbarItemKind::AiStats => self.render_ai_stats_button(appearance, ctx),
             HeaderToolbarItemKind::Linear => self.render_linear_button(appearance, ctx),
+            HeaderToolbarItemKind::Notes => self.render_notes_button(appearance, ctx),
             HeaderToolbarItemKind::Browser => self.render_browser_button(appearance, ctx),
             HeaderToolbarItemKind::SessionHistory => {
                 self.render_session_history_button(appearance, ctx)
@@ -23728,12 +23753,13 @@ impl Workspace {
                 }
                 Some(ChildView::new(&self.right_panel_view).finish())
             }
-            // iMirror, AI stats, Linear and the browser share the right panel, rendered in the code review slot.
+            // iMirror, AI stats, Linear, notes and the browser share the right panel, rendered in the code review slot.
             HeaderToolbarItemKind::AgentManagement
             | HeaderToolbarItemKind::NotificationsMailbox
             | HeaderToolbarItemKind::IMirror
             | HeaderToolbarItemKind::AiStats
             | HeaderToolbarItemKind::Linear
+            | HeaderToolbarItemKind::Notes
             | HeaderToolbarItemKind::Browser
             | HeaderToolbarItemKind::SessionHistory => None,
         }
@@ -25588,6 +25614,7 @@ impl TypedActionView for Workspace {
             ToggleIMirrorPanel => self.toggle_mode_panel(RightPanelMode::IMirror, ctx),
             ToggleAiStatsPanel => self.toggle_mode_panel(RightPanelMode::AiStats, ctx),
             ToggleLinearPanel => self.toggle_mode_panel(RightPanelMode::Linear, ctx),
+            ToggleNotesPanel => self.toggle_mode_panel(RightPanelMode::Notes, ctx),
             ToggleBrowserPanel => self.toggle_mode_panel(RightPanelMode::Browser, ctx),
             BrowserConnectAgents | BrowserDisconnectAgents | BrowserStop => {
                 self.run_browser_command(action, ctx);
