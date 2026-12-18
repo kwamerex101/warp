@@ -389,6 +389,8 @@ pub enum WorkspaceAction {
     /// Shows the user's Linear issues in the right panel, or closes the panel if it already
     /// shows them.
     ToggleLinearPanel,
+    /// Shows the notes scratchpad in the right panel, or closes the panel if it already shows it.
+    ToggleNotesPanel,
     /// Shows the browser in the right panel, or closes the panel if it already shows it.
     ToggleBrowserPanel,
     /// Adds the browser tool to the user's Claude Code and Codex settings.
@@ -1120,6 +1122,7 @@ impl WorkspaceAction {
             | IMirrorScreenshotToChat
             | ToggleAiStatsPanel
             | ToggleLinearPanel
+            | ToggleNotesPanel
             | ToggleBrowserPanel
             | BrowserConnectAgents
             | BrowserDisconnectAgents

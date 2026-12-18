@@ -70,6 +70,8 @@ use crate::workspace::view::browser::{BrowserCommand, BrowserPanelEvent, Browser
 use crate::workspace::view::imirror::{IMirrorPanelEvent, IMirrorPanelView};
 #[cfg(target_os = "macos")]
 use crate::workspace::view::linear::{LinearPanelEvent, LinearPanelView};
+#[cfg(target_os = "macos")]
+use crate::workspace::view::notes::{NotesPanelEvent, NotesPanelView};
 
 /// Describes which agent destination is available for sending review comments.
 #[derive(Clone, Debug, PartialEq)]
@@ -408,6 +410,7 @@ pub enum RightPanelMode {
     IMirror,
     AiStats,
     Linear,
+    Notes,
     Browser,
 }
 
@@ -451,7 +454,7 @@ pub enum RightPanelEvent {
     /// Open a terminal tab in this directory, from the AI stats sessions list.
     #[cfg(target_os = "macos")]
     OpenDirectoryInNewTab(PathBuf),
-    /// Text to put at the cursor of the tab's chat, from the Linear panel.
+    /// Text to put at the cursor of the tab's chat, from the Linear or notes panel.
     #[cfg(target_os = "macos")]
     InsertTextInChat(String),
 }
@@ -480,6 +483,9 @@ pub struct RightPanelView {
     /// Created the first time a pane group shows Linear.
     #[cfg(target_os = "macos")]
     linear_panel: Option<ViewHandle<LinearPanelView>>,
+    /// Created the first time a pane group shows notes.
+    #[cfg(target_os = "macos")]
+    notes_panel: Option<ViewHandle<NotesPanelView>>,
     /// Created the first time a pane group shows the browser.
     #[cfg(target_os = "macos")]
     browser_panel: Option<ViewHandle<BrowserPanelView>>,
@@ -577,6 +583,8 @@ impl RightPanelView {
             #[cfg(target_os = "macos")]
             linear_panel: None,
             #[cfg(target_os = "macos")]
+            notes_panel: None,
+            #[cfg(target_os = "macos")]
             browser_panel: None,
         }
     }
@@ -611,6 +619,11 @@ impl RightPanelView {
         self.sync_linear_visibility(
             HeaderToolbarItemKind::is_linear_supported()
                 && visible_mode == Some(RightPanelMode::Linear),
+            ctx,
+        );
+        self.sync_notes_visibility(
+            HeaderToolbarItemKind::is_notes_supported()
+                && visible_mode == Some(RightPanelMode::Notes),
             ctx,
         );
         self.sync_browser_visibility(
@@ -666,6 +679,22 @@ impl RightPanelView {
             self.linear_panel = Some(panel);
         }
         if let Some(panel) = &self.linear_panel {
+            panel.update(ctx, |panel, ctx| panel.set_visible(is_visible, ctx));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_notes_visibility(&mut self, is_visible: bool, ctx: &mut ViewContext<Self>) {
+        if is_visible && self.notes_panel.is_none() {
+            let panel = ctx.add_typed_action_view(NotesPanelView::new);
+            ctx.subscribe_to_view(&panel, |_, _, event, ctx| match event {
+                NotesPanelEvent::InsertText(text) => {
+                    ctx.emit(RightPanelEvent::InsertTextInChat(text.clone()));
+                }
+            });
+            self.notes_panel = Some(panel);
+        }
+        if let Some(panel) = &self.notes_panel {
             panel.update(ctx, |panel, ctx| panel.set_visible(is_visible, ctx));
         }
     }
@@ -751,6 +780,19 @@ impl RightPanelView {
 
     #[cfg(not(target_os = "macos"))]
     fn render_browser_content(&self, app: &AppContext) -> Box<dyn Element> {
+        self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn render_notes_content(&self, app: &AppContext) -> Box<dyn Element> {
+        match &self.notes_panel {
+            Some(panel) => ChildView::new(panel).finish(),
+            None => self.render_simple_header(self.close_button(Appearance::as_ref(app), app)),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn render_notes_content(&self, app: &AppContext) -> Box<dyn Element> {
         self.render_simple_header(self.close_button(Appearance::as_ref(app), app))
     }
 
@@ -1103,6 +1145,7 @@ impl RightPanelView {
             RightPanelMode::IMirror => return self.render_imirror_content(app),
             RightPanelMode::AiStats => return self.render_ai_stats_content(app),
             RightPanelMode::Linear => return self.render_linear_content(app),
+            RightPanelMode::Notes => return self.render_notes_content(app),
             RightPanelMode::Browser => return self.render_browser_content(app),
         }
         let appearance = Appearance::as_ref(app);

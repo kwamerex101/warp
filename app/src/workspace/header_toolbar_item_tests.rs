@@ -46,6 +46,7 @@ fn imirror_follows_local_only_flag_on_macos() {
                 HeaderToolbarItemKind::IMirror,
                 HeaderToolbarItemKind::AiStats,
                 HeaderToolbarItemKind::Linear,
+                HeaderToolbarItemKind::Notes,
                 HeaderToolbarItemKind::Browser,
                 HeaderToolbarItemKind::AgentManagement,
             ]
@@ -169,8 +170,8 @@ fn browser_follows_local_only_flag_on_macos() {
     if expected {
         assert_eq!(
             position(HeaderToolbarItemKind::Browser),
-            position(HeaderToolbarItemKind::Linear).map(|index| index + 1),
-            "Browser sits right after Linear"
+            position(HeaderToolbarItemKind::Notes).map(|index| index + 1),
+            "Browser sits right after Notes"
         );
     } else {
         assert_eq!(position(HeaderToolbarItemKind::Browser), None);
@@ -249,4 +250,51 @@ fn saved_configs_without_session_history_still_deserialize() {
     assert!(!kinds.contains(&HeaderToolbarItemKind::SessionHistory));
     let item: HeaderToolbarItemKind = serde_json::from_str(r#""SessionHistory""#).unwrap();
     assert_eq!(item, HeaderToolbarItemKind::SessionHistory);
+}
+
+#[test]
+fn notes_is_unsupported_without_local_only_flag() {
+    let _flag = FeatureFlag::LocalOnlyNoAccount.override_enabled(false);
+    App::test((), |mut app| async move {
+        initialize_settings_for_tests(&mut app);
+        app.read(|ctx| {
+            assert!(!HeaderToolbarItemKind::Notes.is_supported(ctx));
+            assert!(!HeaderToolbarItemKind::Notes.is_available(ctx));
+        });
+    });
+    assert!(!HeaderToolbarItemKind::default_left().contains(&HeaderToolbarItemKind::Notes));
+}
+
+#[test]
+fn notes_follows_local_only_flag_on_macos() {
+    let _flag = FeatureFlag::LocalOnlyNoAccount.override_enabled(true);
+    let expected = cfg!(target_os = "macos");
+    App::test((), |mut app| async move {
+        initialize_settings_for_tests(&mut app);
+        app.read(|ctx| {
+            assert_eq!(HeaderToolbarItemKind::Notes.is_supported(ctx), expected);
+            assert_eq!(HeaderToolbarItemKind::Notes.is_available(ctx), expected);
+        });
+    });
+    let left = HeaderToolbarItemKind::default_left();
+    let position = |item| left.iter().position(|kind| *kind == item);
+    if expected {
+        assert_eq!(
+            position(HeaderToolbarItemKind::Notes),
+            position(HeaderToolbarItemKind::Linear).map(|index| index + 1),
+            "Notes sits right after Linear"
+        );
+    } else {
+        assert_eq!(position(HeaderToolbarItemKind::Notes), None);
+    }
+    assert!(HeaderToolbarItemKind::all_items().contains(&HeaderToolbarItemKind::Notes));
+}
+
+#[test]
+fn saved_configs_without_notes_still_deserialize() {
+    let kinds: Vec<HeaderToolbarItemKind> =
+        serde_json::from_str(r#"["TabsPanel","ToolsPanel","IMirror","AiStats","Linear"]"#).unwrap();
+    assert!(!kinds.contains(&HeaderToolbarItemKind::Notes));
+    let notes: HeaderToolbarItemKind = serde_json::from_str(r#""Notes""#).unwrap();
+    assert_eq!(notes, HeaderToolbarItemKind::Notes);
 }

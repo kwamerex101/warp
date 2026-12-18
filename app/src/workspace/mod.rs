@@ -74,10 +74,10 @@ use crate::workspace::view::{
     OPEN_GLOBAL_SEARCH_BINDING_NAME, TOGGLE_AI_STATS_PANEL_BINDING_NAME,
     TOGGLE_BROWSER_PANEL_BINDING_NAME, TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
     TOGGLE_IMIRROR_PANEL_BINDING_NAME, TOGGLE_LINEAR_PANEL_BINDING_NAME,
-    TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME, TOGGLE_PROJECT_EXPLORER_BINDING_NAME,
-    TOGGLE_RIGHT_PANEL_BINDING_NAME, TOGGLE_SESSION_HISTORY_BINDING_NAME,
-    TOGGLE_TAB_CONFIGS_MENU_BINDING_NAME, TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME,
-    TOGGLE_WARP_DRIVE_BINDING_NAME,
+    TOGGLE_NOTES_PANEL_BINDING_NAME, TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME,
+    TOGGLE_PROJECT_EXPLORER_BINDING_NAME, TOGGLE_RIGHT_PANEL_BINDING_NAME,
+    TOGGLE_SESSION_HISTORY_BINDING_NAME, TOGGLE_TAB_CONFIGS_MENU_BINDING_NAME,
+    TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME, TOGGLE_WARP_DRIVE_BINDING_NAME,
 };
 
 pub fn init(app: &mut AppContext) {
@@ -814,6 +814,13 @@ pub fn init(app: &mut AppContext) {
             WorkspaceAction::ToggleLinearPanel,
         )
         .with_enabled(HeaderToolbarItemKind::is_linear_supported)
+        .with_context_predicate(id!("Workspace")),
+        EditableBinding::new(
+            TOGGLE_NOTES_PANEL_BINDING_NAME,
+            BindingDescription::new("Toggle notes panel"),
+            WorkspaceAction::ToggleNotesPanel,
+        )
+        .with_enabled(HeaderToolbarItemKind::is_notes_supported)
         .with_context_predicate(id!("Workspace")),
         EditableBinding::new(
             TOGGLE_BROWSER_PANEL_BINDING_NAME,
