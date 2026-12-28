@@ -16,6 +16,8 @@ mod lightbox_view;
 mod native_modal;
 mod one_time_modal_model;
 #[cfg(target_os = "macos")]
+pub(crate) mod panel_agents;
+#[cfg(target_os = "macos")]
 mod phone_agents;
 mod registry;
 pub mod rewind_confirmation_dialog;
@@ -831,14 +833,14 @@ pub fn init(app: &mut AppContext) {
         .with_context_predicate(id!("Workspace")),
         EditableBinding::new(
             "workspace:browser_connect_agents",
-            BindingDescription::new("Browser: Connect agents"),
+            BindingDescription::new("Browser and notes: Connect agents"),
             WorkspaceAction::BrowserConnectAgents,
         )
         .with_enabled(HeaderToolbarItemKind::is_browser_supported)
         .with_context_predicate(id!("Workspace")),
         EditableBinding::new(
             "workspace:browser_disconnect_agents",
-            BindingDescription::new("Browser: Disconnect agents"),
+            BindingDescription::new("Browser and notes: Disconnect agents"),
             WorkspaceAction::BrowserDisconnectAgents,
         )
         .with_enabled(HeaderToolbarItemKind::is_browser_supported)

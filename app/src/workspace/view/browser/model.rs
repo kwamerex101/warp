@@ -33,6 +33,7 @@ use super::keys::{CdpKey, KeyInput, PanelCommand};
 use super::session::CdpSession;
 use super::targets::{FollowChange, TargetFollower};
 use super::url::normalize_address;
+use crate::workspace::panel_agents::panels_spec;
 use crate::workspace::tab_settings::TabSettings;
 use crate::workspace::view::imirror::SurfaceHandle;
 
@@ -51,6 +52,8 @@ const FIRST_PAGE_TIMEOUT: Duration = Duration::from_secs(3);
 const KILL_SETTLE: Duration = Duration::from_millis(500);
 const MAX_QUEUED_COMMANDS: usize = 256;
 const SCREENCAST_QUALITY: u32 = 70;
+/// How long the screencast must be quiet before a still replaces its 1x frame on a HiDPI screen.
+const SHARPEN_DELAY: Duration = Duration::from_millis(250);
 const FALLBACK_VIEWPORT: Viewport = Viewport {
     width: 800,
     height: 600,
@@ -58,6 +61,7 @@ const FALLBACK_VIEWPORT: Viewport = Viewport {
 };
 const FILE_UPLOAD_TOAST: &str = "File upload isn't supported in the panel yet";
 const CHROME_STOPPED: &str = "Chrome stopped";
+const NOTES_UNAVAILABLE: &str = "Couldn't find this app's executable to register the notes tools";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowserStatus {
@@ -366,20 +370,78 @@ pub(crate) fn agents_toast(
     }
 }
 
+/// Combines the outcomes of registering two servers, each listing the agents in the same order.
+fn merge_agent_results(
+    browser: Vec<Result<&'static str, String>>,
+    notes: Vec<Result<&'static str, String>>,
+) -> Vec<Result<&'static str, String>> {
+    browser
+        .into_iter()
+        .zip(notes)
+        .map(|(browser, notes)| browser.and(notes))
+        .collect()
+}
+
+/// An agent is connected only when both servers are registered.
+fn merge_agent_status(browser: AgentStatus, notes: AgentStatus) -> AgentStatus {
+    let both = |browser: Option<bool>, notes: Option<bool>| {
+        browser.zip(notes).map(|(browser, notes)| browser && notes)
+    };
+    AgentStatus {
+        claude: both(browser.claude, notes.claude),
+        codex: both(browser.codex, notes.codex),
+    }
+}
+
 pub fn connect_toast(results: &[Result<&'static str, String>]) -> String {
     agents_toast(
         results,
-        |names| format!("Browser tool added for {names}. Restart running agents to use it."),
-        "Couldn't add the browser tool",
+        |names| {
+            format!(
+                "Browser and notes tools added for {names}. Restart running agents to use them."
+            )
+        },
+        "Couldn't add the browser and notes tools",
     )
 }
 
 pub fn disconnect_toast(results: &[Result<&'static str, String>]) -> String {
     agents_toast(
         results,
-        |names| format!("Browser tool removed for {names}."),
-        "Couldn't remove the browser tool",
+        |names| format!("Browser and notes tools removed for {names}."),
+        "Couldn't remove the browser and notes tools",
     )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NavigationPlan {
+    Send,
+    /// Hold the URL until a page is attached.
+    Queue,
+    QueueAndStart,
+}
+
+fn navigation_plan(has_page: bool, status: &BrowserStatus) -> NavigationPlan {
+    if has_page {
+        return NavigationPlan::Send;
+    }
+    match status {
+        BrowserStatus::Idle | BrowserStatus::Error(_) => NavigationPlan::QueueAndStart,
+        BrowserStatus::Starting
+        | BrowserStatus::Live
+        | BrowserStatus::PortInUse
+        | BrowserStatus::ChromeMissing => NavigationPlan::Queue,
+    }
+}
+
+/// Capturing a still on a HiDPI page can make Chrome emit a screencast frame that reports device
+/// pixels as its CSS size, which would put clicks in the wrong place.
+fn is_stray_scaled_frame(meta: &FrameMeta, applied: Option<Viewport>) -> bool {
+    applied.is_some_and(|viewport| {
+        viewport.scale > 1.
+            && (meta.device_width - viewport.width as f32 * viewport.scale).abs() <= 1.
+            && (meta.device_height - viewport.height as f32 * viewport.scale).abs() <= 1.
+    })
 }
 
 struct DecodedFrame {
@@ -406,6 +468,15 @@ fn decode_frame(data_b64: &str, format: image::ImageFormat) -> Result<DecodedFra
     })
 }
 
+fn notes_unavailable(
+    browser: &[Result<&'static str, String>],
+) -> Vec<Result<&'static str, String>> {
+    browser
+        .iter()
+        .map(|_| Err(NOTES_UNAVAILABLE.to_owned()))
+        .collect()
+}
+
 struct FrameSource {
     data_b64: String,
     format: image::ImageFormat,
@@ -415,10 +486,18 @@ struct FrameSource {
 /// What to do with the response to a queued command.
 enum Reply {
     Ignore,
-    Still { meta: Option<FrameMeta> },
+    Still {
+        meta: Option<FrameMeta>,
+        /// The screencast frame count when the still was requested.
+        frames_seen: u64,
+    },
     Screenshot,
-    Selection { command: &'static str },
-    History { delta: i64 },
+    Selection {
+        command: &'static str,
+    },
+    History {
+        delta: i64,
+    },
 }
 
 struct Queued {
@@ -431,6 +510,8 @@ struct Queued {
 struct Started {
     session: Arc<CdpSession>,
     pid: u32,
+    /// The page Chrome was launched on, or `None` if a running Chrome was adopted.
+    launched_url: Option<String>,
 }
 
 enum StartError {
@@ -475,6 +556,7 @@ async fn bring_up(remembered_url: String) -> Result<Started, StartError> {
         _ => false,
     };
     let decision = decide_start(port_answers().await, pid_file.as_ref(), alive, args_match);
+    let is_launch = decision != StartDecision::Adopt;
     let pid = match decision {
         StartDecision::PortInUse => return Err(StartError::PortInUse),
         StartDecision::Adopt => pid_file
@@ -509,6 +591,7 @@ async fn bring_up(remembered_url: String) -> Result<Started, StartError> {
     Ok(Started {
         session: Arc::new(session),
         pid,
+        launched_url: is_launch.then(|| launch_url(&remembered_url).to_owned()),
     })
 }
 
@@ -585,6 +668,9 @@ pub struct BrowserModel {
     applied_viewport: Option<Viewport>,
     frame_size: Option<Vector2I>,
     frame_meta: Option<FrameMeta>,
+    screencast_frames: u64,
+    /// An address entered while no page was attached.
+    pending_navigation: Option<String>,
     decoding: bool,
     /// The newest frame that arrived while another was decoding; older ones are dropped.
     pending_frame: Option<FrameSource>,
@@ -597,6 +683,7 @@ pub struct BrowserModel {
     event_task: Option<SpawnedFutureHandle>,
     viewport_task: Option<SpawnedFutureHandle>,
     first_page_task: Option<SpawnedFutureHandle>,
+    sharpen_task: Option<SpawnedFutureHandle>,
 }
 
 impl Entity for BrowserModel {
@@ -624,6 +711,8 @@ impl BrowserModel {
             applied_viewport: None,
             frame_size: None,
             frame_meta: None,
+            screencast_frames: 0,
+            pending_navigation: None,
             decoding: false,
             pending_frame: None,
             queue: VecDeque::new(),
@@ -635,6 +724,7 @@ impl BrowserModel {
             event_task: None,
             viewport_task: None,
             first_page_task: None,
+            sharpen_task: None,
         }
     }
 
@@ -731,6 +821,17 @@ impl BrowserModel {
             self.url.clone_from(&url);
             ctx.emit(BrowserEvent::Changed);
         }
+        match navigation_plan(self.page_session.is_some(), &self.status) {
+            NavigationPlan::Send => self.send_navigate(&url, ctx),
+            NavigationPlan::Queue => self.pending_navigation = Some(url),
+            NavigationPlan::QueueAndStart => {
+                self.pending_navigation = Some(url);
+                self.start(ctx);
+            }
+        }
+    }
+
+    fn send_navigate(&mut self, url: &str, ctx: &mut ModelContext<Self>) {
         self.enqueue_page("Page.navigate", json!({ "url": url }), Reply::Ignore, ctx);
     }
 
@@ -860,6 +961,7 @@ impl BrowserModel {
     /// Stops Chrome. It stays stopped until the next panel registers or [`Self::retry`].
     pub fn stop_browser(&mut self, ctx: &mut ModelContext<Self>) {
         self.reset_connection();
+        self.pending_navigation = None;
         self.kill_chrome();
         self.status = BrowserStatus::Idle;
         self.relaunch.reset();
@@ -888,8 +990,17 @@ impl BrowserModel {
 
     pub fn connect_agents(&mut self, ctx: &mut ModelContext<Self>) {
         let path = interactive_path(ctx);
+        // One after the other, since both edit the same config files.
         ctx.spawn(
-            async move { agents::connect_agents(&agents::browser_spec(), path.await).await },
+            async move {
+                let path = path.await;
+                let browser = agents::connect_agents(&agents::browser_spec(), path.clone()).await;
+                let notes = match panels_spec() {
+                    Some(spec) => agents::connect_agents(&spec, path).await,
+                    None => notes_unavailable(&browser),
+                };
+                merge_agent_results(browser, notes)
+            },
             |me, results, ctx| {
                 ctx.emit(BrowserEvent::Toast(connect_toast(&results)));
                 me.refresh_agent_status(ctx);
@@ -900,7 +1011,16 @@ impl BrowserModel {
     pub fn disconnect_agents(&mut self, ctx: &mut ModelContext<Self>) {
         let path = interactive_path(ctx);
         ctx.spawn(
-            async move { agents::disconnect_agents(&agents::browser_spec(), path.await).await },
+            async move {
+                let path = path.await;
+                let browser =
+                    agents::disconnect_agents(&agents::browser_spec(), path.clone()).await;
+                let notes = match panels_spec() {
+                    Some(spec) => agents::disconnect_agents(&spec, path).await,
+                    None => notes_unavailable(&browser),
+                };
+                merge_agent_results(browser, notes)
+            },
             |me, results, ctx| {
                 ctx.emit(BrowserEvent::Toast(disconnect_toast(&results)));
                 me.refresh_agent_status(ctx);
@@ -911,7 +1031,18 @@ impl BrowserModel {
     fn refresh_agent_status(&mut self, ctx: &mut ModelContext<Self>) {
         let path = interactive_path(ctx);
         ctx.spawn(
-            async move { agents::agent_status(&agents::browser_spec(), path.await).await },
+            async move {
+                let path = path.await;
+                let browser = agents::agent_status(&agents::browser_spec(), path.clone()).await;
+                let notes = match panels_spec() {
+                    Some(spec) => agents::agent_status(&spec, path).await,
+                    None => AgentStatus {
+                        claude: browser.claude.map(|_| false),
+                        codex: browser.codex.map(|_| false),
+                    },
+                };
+                merge_agent_status(browser, notes)
+            },
             |me, status, ctx| {
                 me.agent_status = Some(status);
                 ctx.emit(BrowserEvent::Changed);
@@ -950,6 +1081,9 @@ impl BrowserModel {
 
     fn on_started(&mut self, started: Started, ctx: &mut ModelContext<Self>) {
         self.chrome_pid = Some(started.pid);
+        if self.pending_navigation == started.launched_url {
+            self.pending_navigation = None;
+        }
         self.connected_at = Some(Instant::now());
         let events = started.session.events();
         self.session = Some(started.session);
@@ -974,6 +1108,7 @@ impl BrowserModel {
             self.event_task.take(),
             self.viewport_task.take(),
             self.first_page_task.take(),
+            self.sharpen_task.take(),
         ]
         .into_iter()
         .flatten()
@@ -1060,7 +1195,12 @@ impl BrowserModel {
                     Reply::Ignore,
                     ctx,
                 );
-                if self.is_page(&session_id) && self.screencast_session == session_id {
+                if self.is_page(&session_id)
+                    && self.screencast_session == session_id
+                    && !is_stray_scaled_frame(&meta, self.applied_viewport)
+                {
+                    self.screencast_frames += 1;
+                    self.schedule_sharpen(ctx);
                     self.queue_decode(
                         FrameSource {
                             data_b64,
@@ -1138,7 +1278,8 @@ impl BrowserModel {
     }
 
     fn set_url(&mut self, url: String, ctx: &mut ModelContext<Self>) {
-        if self.url == url {
+        // Until a queued navigation is sent, the page still reports where it was before.
+        if self.pending_navigation.is_some() || self.url == url {
             return;
         }
         if should_persist_url(&url) {
@@ -1170,6 +1311,9 @@ impl BrowserModel {
         self.applied_viewport = None;
         self.dialog.clear();
         self.mouse_pressed = None;
+        if let Some(task) = self.sharpen_task.take() {
+            task.abort();
+        }
     }
 
     fn switch_to(&mut self, target_id: String, ctx: &mut ModelContext<Self>) {
@@ -1221,6 +1365,9 @@ impl BrowserModel {
         self.status = BrowserStatus::Live;
         ctx.emit(BrowserEvent::Changed);
         self.apply_viewport(ctx);
+        if let Some(url) = self.pending_navigation.take() {
+            self.send_navigate(&url, ctx);
+        }
         self.sync_screencast(ctx);
     }
 
@@ -1316,9 +1463,31 @@ impl BrowserModel {
         self.enqueue_page(
             "Page.captureScreenshot",
             json!({ "format": "jpeg", "quality": SCREENCAST_QUALITY }),
-            Reply::Still { meta },
+            Reply::Still {
+                meta,
+                frames_seen: self.screencast_frames,
+            },
             ctx,
         );
+    }
+
+    /// Screencast frames are only ever 1x, so a sharp still follows once they stop.
+    fn schedule_sharpen(&mut self, ctx: &mut ModelContext<Self>) {
+        let is_hidpi = self
+            .target_viewport
+            .is_some_and(|viewport| viewport.scale > 1.);
+        if !is_hidpi || self.surfaces.is_empty() {
+            return;
+        }
+        let generation = self.generation;
+        let task = ctx.spawn(Timer::after(SHARPEN_DELAY), move |me, _, ctx| {
+            // A pending resize takes its own still once it is applied.
+            if me.generation == generation && me.target_viewport == me.applied_viewport {
+                me.sharpen_task = None;
+                me.request_still(ctx);
+            }
+        });
+        replace_task(&mut self.sharpen_task, task);
     }
 
     fn enqueue_page(
@@ -1392,7 +1561,9 @@ impl BrowserModel {
     fn on_reply(&mut self, reply: Reply, result: &Value, ctx: &mut ModelContext<Self>) {
         match reply {
             Reply::Ignore => {}
-            Reply::Still { meta } => {
+            // A screencast frame that arrived since the request is newer than the still.
+            Reply::Still { frames_seen, .. } if frames_seen != self.screencast_frames => {}
+            Reply::Still { meta, .. } => {
                 if let Some(data_b64) = result.get("data").and_then(Value::as_str) {
                     self.queue_decode(
                         FrameSource {

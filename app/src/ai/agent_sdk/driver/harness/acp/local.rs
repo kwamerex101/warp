@@ -47,7 +47,7 @@ use super::model_config::configure_saved_model_and_thinking_through_acp;
 use super::policy::{PolicyDecision, PolicyRequest};
 use super::protocol::{
     self, ClientCapabilities, ClientInfo, FsCapabilities, InitializeParams, InitializeResponse,
-    PROTOCOL_VERSION,
+    McpServer, PROTOCOL_VERSION,
 };
 use super::resume::{PhaseClock, SessionPlan, open_session};
 use super::turn_driver::{
@@ -64,6 +64,8 @@ use crate::ai::blocklist::{
 };
 use crate::server::server_api::ServerApiProvider;
 use crate::terminal::local_shell::LocalShellState;
+#[cfg(target_os = "macos")]
+use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
 
 /// Names Claude's ACP adapter is installed under, preferred first. `claude-code-acp` is the
 /// package's name before it moved to the `agentclientprotocol` scope.
@@ -324,8 +326,14 @@ impl LocalSession {
         let connection = Arc::new(connection);
 
         let handshake = {
-            let handshake =
-                handshake(&connection, &cwd, &attachments, model_config.as_ref()).fuse();
+            let handshake = handshake(
+                &connection,
+                &cwd,
+                &attachments,
+                model_config.as_ref(),
+                panels_mcp_servers(),
+            )
+            .fuse();
             pin_mut!(handshake);
             let timeout = Timer::after(HANDSHAKE_TIMEOUT).fuse();
             pin_mut!(timeout);
@@ -516,8 +524,22 @@ fn connect_in_process(agent: InProcessAgent, background: &Arc<Background>) -> Co
     }
 }
 
-/// Runs `initialize` and opens a new session in `cwd`. Returns the session id and whether the
-/// agent takes steering.
+/// The server that gives the agent the app's browser and notes panels, where they exist.
+fn panels_mcp_servers() -> Vec<McpServer> {
+    #[cfg(target_os = "macos")]
+    if HeaderToolbarItemKind::is_browser_supported()
+        && let Some(spec) = crate::workspace::panel_agents::panels_spec()
+    {
+        return vec![McpServer::Stdio {
+            name: spec.name.to_owned(),
+            command: spec.command,
+            args: spec.args,
+            env: Vec::new(),
+        }];
+    }
+    Vec::new()
+}
+
 /// What this client tells an agent about itself at `initialize`.
 pub(super) fn initialize_params() -> InitializeParams {
     InitializeParams {
@@ -539,11 +561,14 @@ pub(super) fn initialize_params() -> InitializeParams {
     }
 }
 
+/// Runs `initialize` and opens a new session in `cwd`. Returns the session id and whether the
+/// agent takes steering.
 async fn handshake(
     connection: &AcpConnection,
     cwd: &Path,
     attachments: &AttachmentResolver,
     model_config: Option<&HarnessModelConfig>,
+    mcp_servers: Vec<McpServer>,
 ) -> Result<(String, bool)> {
     let initialize: InitializeResponse = connection
         .request(protocol::METHOD_INITIALIZE, initialize_params())
@@ -574,7 +599,7 @@ async fn handshake(
         connection,
         SessionPlan::New,
         cwd.display().to_string(),
-        Vec::new(),
+        mcp_servers,
         &clock,
     )
     .await

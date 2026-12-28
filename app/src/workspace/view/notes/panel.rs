@@ -5,6 +5,7 @@ use std::io;
 use std::time::Duration;
 
 use blocking::unblock;
+use panels_mcp::notes::{FileStamp, NotesFile, NotesStore};
 use pathfinder_color::ColorU;
 use string_offset::ByteOffset;
 use warp_core::ui::appearance::Appearance;
@@ -25,8 +26,8 @@ use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
+use super::merge::merge_external_append;
 use super::search::find_matches;
-use super::store::{FileStamp, NotesFile, NotesStore};
 use crate::editor::{
     EditOrigin, EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent,
     InteractionState, SingleLineEditorOptions, TextOptions,
@@ -38,6 +39,8 @@ use crate::workspace::WorkspaceAction;
 
 /// How long after the last edit the note is written to disk.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// How often a visible panel looks for changes agents made to the file.
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const BODY_FONT_SIZE: f32 = 13.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +67,38 @@ pub enum NotesPanelEvent {
     InsertText(String),
 }
 
+struct Saved {
+    stamp: FileStamp,
+    /// What was written.
+    text: String,
+    /// The file's text before the write, if something had been appended to it elsewhere.
+    appended_to: Option<String>,
+}
+
+/// Writes `ours`, keeping anything appended to the file since it held `base`.
+fn save_merged(store: &NotesStore, base: &str, ours: String) -> io::Result<Saved> {
+    let appended_to = match store.load() {
+        Ok(file) => {
+            Some(file.text).filter(|theirs| theirs.len() > base.len() && theirs.starts_with(base))
+        }
+        // Writing may still work, and is the only way to keep the user's edits.
+        Err(err) => {
+            log::warn!("Couldn't check the notes file before saving: {err}");
+            None
+        }
+    };
+    let text = match &appended_to {
+        Some(theirs) => merge_external_append(base, &ours, theirs),
+        None => ours,
+    };
+    let stamp = store.save(&text)?;
+    Ok(Saved {
+        stamp,
+        text,
+        appended_to,
+    })
+}
+
 #[derive(Default)]
 struct MouseStates {
     close: MouseStateHandle,
@@ -87,6 +122,9 @@ pub struct NotesPanelView {
     load_in_flight: bool,
     /// The file as this panel last read or wrote it.
     loaded_stamp: Option<FileStamp>,
+    /// The file's text as this panel last read or wrote it.
+    base_text: String,
+    poll_timer: Option<SpawnedFutureHandle>,
     /// Edits the file does not have yet.
     dirty: bool,
     save_in_flight: bool,
@@ -177,6 +215,8 @@ impl NotesPanelView {
             has_loaded: false,
             load_in_flight: false,
             loaded_stamp: None,
+            base_text: String::new(),
+            poll_timer: None,
             dirty: false,
             save_in_flight: false,
             resave_pending: false,
@@ -189,7 +229,7 @@ impl NotesPanelView {
         }
     }
 
-    /// Picks up changes made to the file elsewhere when the panel opens, and writes pending
+    /// Picks up changes made to the file elsewhere while the panel is open, and writes pending
     /// edits when it closes.
     pub fn set_visible(&mut self, is_visible: bool, ctx: &mut ViewContext<Self>) {
         if self.is_visible == is_visible {
@@ -198,8 +238,27 @@ impl NotesPanelView {
         self.is_visible = is_visible;
         if is_visible {
             self.reload_if_changed(ctx);
+            self.schedule_poll(ctx);
         } else {
+            self.stop_polling();
             self.save_now(ctx);
+        }
+    }
+
+    fn schedule_poll(&mut self, ctx: &mut ViewContext<Self>) {
+        self.stop_polling();
+        self.poll_timer = Some(ctx.spawn(Timer::after(POLL_INTERVAL), |me, _, ctx| {
+            me.poll_timer = None;
+            if me.is_visible {
+                me.reload_if_changed(ctx);
+                me.schedule_poll(ctx);
+            }
+        }));
+    }
+
+    fn stop_polling(&mut self) {
+        if let Some(timer) = self.poll_timer.take() {
+            timer.abort();
         }
     }
 
@@ -212,44 +271,80 @@ impl NotesPanelView {
         };
         self.load_in_flight = true;
         let known = self.loaded_stamp.clone();
+        let requested = known.clone();
         ctx.spawn(
-            unblock(move || store.load_if_changed(known.as_ref())),
-            |me, result, ctx| me.on_loaded(result, ctx),
+            unblock(move || store.load_if_changed(requested.as_ref())),
+            move |me, result, ctx| me.on_loaded(known, result, ctx),
         );
     }
 
-    fn on_loaded(&mut self, result: io::Result<Option<NotesFile>>, ctx: &mut ViewContext<Self>) {
+    /// `known` is the stamp the read was started with.
+    fn on_loaded(
+        &mut self,
+        known: Option<FileStamp>,
+        result: io::Result<Option<NotesFile>>,
+        ctx: &mut ViewContext<Self>,
+    ) {
         self.load_in_flight = false;
-        match result {
-            Ok(None) => {}
+        let changed = match result {
+            Ok(None) => false,
             Ok(Some(file)) => {
-                self.status = None;
-                // Edits made while the read was running win; the next open reloads.
-                if !self.dirty && !self.save_in_flight {
+                let cleared_status = self.status.take().is_some();
+                // Edits made while the read was running win, and a save that finished meanwhile
+                // makes the read stale.
+                if self.dirty || self.save_in_flight || self.loaded_stamp != known {
+                    cleared_status
+                } else {
                     self.loaded_stamp = Some(file.stamp);
-                    self.show_text(&file.text, ctx);
-                    self.has_loaded = true;
-                    self.editor.update(ctx, |editor, ctx| {
-                        editor.set_interaction_state(InteractionState::Editable, ctx);
-                    });
+                    let text_changed = self.show_text(&file.text, ctx);
+                    self.base_text = file.text;
+                    let first_load = !self.has_loaded;
+                    if first_load {
+                        self.has_loaded = true;
+                        self.editor.update(ctx, |editor, ctx| {
+                            editor.set_interaction_state(InteractionState::Editable, ctx);
+                        });
+                    }
+                    cleared_status || text_changed || first_load
                 }
             }
             Err(err) => {
-                log::warn!("Couldn't load notes: {err}");
-                self.status = Some(format!("Couldn't load notes: {err}"));
+                let status = format!("Couldn't load notes: {err}");
+                let is_new = self.status.as_ref() != Some(&status);
+                if is_new {
+                    log::warn!("{status}");
+                    self.status = Some(status);
+                }
+                is_new
             }
+        };
+        if changed {
+            ctx.notify();
         }
-        ctx.notify();
     }
 
-    /// Replaces the editor text without counting it as a user edit.
-    fn show_text(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
-        self.editor.update(ctx, |editor, ctx| {
-            if editor.buffer_text(ctx) != text {
-                editor.system_reset_buffer_text(text, ctx);
+    /// Replaces the editor text without counting it as a user edit, keeping the selection when
+    /// text was only added at the end. Returns whether the text changed.
+    fn show_text(&mut self, text: &str, ctx: &mut ViewContext<Self>) -> bool {
+        let changed = self.editor.update(ctx, |editor, ctx| {
+            let current = editor.buffer_text(ctx);
+            if current == text {
+                return false;
             }
+            let selection = (!current.is_empty() && text.starts_with(&current)).then(|| {
+                editor.start_byte_index_of_last_selection(ctx)
+                    ..editor.end_byte_index_of_last_selection(ctx)
+            });
+            editor.system_reset_buffer_text(text, ctx);
+            if let Some(selection) = selection {
+                editor.select_ranges_by_byte_offset([selection], ctx);
+            }
+            true
         });
-        self.refresh_matches(false, ctx);
+        if changed {
+            self.refresh_matches(false, ctx);
+        }
+        changed
     }
 
     fn on_notes_edited(&mut self, origin: EditOrigin, ctx: &mut ViewContext<Self>) {
@@ -285,18 +380,28 @@ impl NotesPanelView {
             return;
         };
         let text = self.editor.as_ref(ctx).buffer_text(ctx);
+        let base = self.base_text.clone();
         self.dirty = false;
         self.save_in_flight = true;
-        ctx.spawn(unblock(move || store.save(&text)), |me, result, ctx| {
-            me.on_saved(result, ctx);
-        });
+        ctx.spawn(
+            unblock(move || save_merged(&store, &base, text)),
+            |me, result, ctx| me.on_saved(result, ctx),
+        );
     }
 
-    fn on_saved(&mut self, result: io::Result<FileStamp>, ctx: &mut ViewContext<Self>) {
+    fn on_saved(&mut self, result: io::Result<Saved>, ctx: &mut ViewContext<Self>) {
         self.save_in_flight = false;
         match result {
-            Ok(stamp) => {
-                self.loaded_stamp = Some(stamp);
+            Ok(saved) => {
+                // Without this the next save would drop what was appended elsewhere. The editor
+                // may have moved on during the write, so only the addition is applied to it.
+                if let Some(theirs) = &saved.appended_to {
+                    let current = self.editor.as_ref(ctx).buffer_text(ctx);
+                    let merged = merge_external_append(&self.base_text, &current, theirs);
+                    self.show_text(&merged, ctx);
+                }
+                self.base_text = saved.text;
+                self.loaded_stamp = Some(saved.stamp);
                 self.status = None;
             }
             Err(err) => {
@@ -717,6 +822,7 @@ impl View for NotesPanelView {
 
     fn on_window_closed(&mut self, ctx: &mut ViewContext<Self>) {
         self.is_visible = false;
+        self.stop_polling();
         if let Some(timer) = self.save_timer.take() {
             timer.abort();
         }
@@ -724,7 +830,7 @@ impl View for NotesPanelView {
         // calling thread.
         if let (true, Some(store)) = (self.dirty, &self.store) {
             let text = self.editor.as_ref(ctx).buffer_text(ctx);
-            if let Err(err) = store.save(&text) {
+            if let Err(err) = save_merged(store, &self.base_text, text) {
                 log::warn!("Couldn't save notes on close: {err}");
             }
         }

@@ -1116,3 +1116,70 @@ fn test_decode_uuid_hex_rejects_wrong_length() {
 fn test_decode_uuid_hex_rejects_invalid_chars() {
     assert!(super::decode_uuid_hex("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ").is_none());
 }
+
+fn open_browser_panel_url(target: &str) -> Url {
+    let mut url = Url::parse(&format!(
+        "{}://action/open_browser_panel",
+        ChannelState::url_scheme()
+    ))
+    .unwrap();
+    url.query_pairs_mut().append_pair("url", target);
+    url
+}
+
+#[test]
+fn test_action_open_browser_panel_parse_accepts_web_addresses() {
+    for target in [
+        "http://example.com/a?b=c&d=e#f",
+        "https://example.com",
+        "HTTPS://example.com",
+        "localhost:3000",
+        "localhost:3000/?next=http://example.com",
+        "127.0.0.1:8080/path",
+        "[::1]:3000",
+        "[::1]",
+        "example.com",
+    ] {
+        let action = Action::parse(&open_browser_panel_url(target)).unwrap();
+        match action {
+            Action::OpenBrowserPanel { url } => assert_eq!(url, target),
+            _ => panic!("unexpected action: {action:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_action_open_browser_panel_parse_rejects_other_targets() {
+    for target in [
+        "",
+        "javascript:alert(1)",
+        "JavaScript:1",
+        "javascript://%0aalert(1)",
+        "data:text/html,<b>x</b>",
+        "file:///etc/passwd",
+        "file:/etc/passwd",
+        "about:blank",
+        "chrome://settings",
+        "chrome:settings",
+        "view-source:http://example.com",
+        "mailto:someone@example.com",
+        "user@example.com",
+        "//example.com",
+        "two words",
+    ] {
+        assert!(
+            Action::parse(&open_browser_panel_url(target)).is_err(),
+            "{target:?} should be rejected"
+        );
+    }
+}
+
+#[test]
+fn test_action_open_browser_panel_parse_requires_url() {
+    let url = Url::parse(&format!(
+        "{}://action/open_browser_panel",
+        ChannelState::url_scheme()
+    ))
+    .unwrap();
+    assert!(Action::parse(&url).is_err());
+}

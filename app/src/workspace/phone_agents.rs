@@ -1,7 +1,6 @@
 //! Registers the phone MCP server (`lazy-terminal phone-mcp`) with Claude Code and Codex.
 
-use std::path::Path;
-
+use crate::workspace::panel_agents::spec_for_exe;
 use crate::workspace::view::browser::agents::McpServerSpec;
 use crate::workspace::view::browser::model::agents_toast;
 
@@ -10,17 +9,8 @@ const PHONE_MCP_NAME: &str = "lazy-terminal-phone";
 pub(crate) const NOT_FOUND_TOAST: &str =
     "Couldn't find this app's executable to register the phone tools";
 
-/// `None` when the path can't be passed to an agent as a UTF-8 command string.
-fn spec_for_exe(exe: &Path) -> Option<McpServerSpec> {
-    Some(McpServerSpec {
-        name: PHONE_MCP_NAME,
-        command: exe.to_str()?.to_owned(),
-        args: vec!["phone-mcp".to_owned()],
-    })
-}
-
 pub fn phone_spec() -> Option<McpServerSpec> {
-    spec_for_exe(&std::env::current_exe().ok()?)
+    spec_for_exe(PHONE_MCP_NAME, "phone-mcp", &std::env::current_exe().ok()?)
 }
 
 pub fn connect_toast(results: &[Result<&'static str, String>]) -> String {

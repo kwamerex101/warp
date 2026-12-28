@@ -244,6 +244,8 @@ impl BrowserPanelView {
                 me.sync_address(ctx);
                 ctx.focus_self();
             }
+            // The panel's own updates arrive here too and must not count as the user typing.
+            EditorEvent::Edited(origin) if !origin.is_user() => {}
             EditorEvent::Edited(_) | EditorEvent::Focused => me.is_editing_address = true,
             EditorEvent::Blurred => {
                 me.is_editing_address = false;
@@ -349,7 +351,7 @@ impl BrowserPanelView {
         let url = self.model.as_ref(ctx).url().to_owned();
         self.address_editor.update(ctx, |editor, ctx| {
             if editor.buffer_text(ctx) != url {
-                editor.set_buffer_text_ignoring_undo(&url, ctx);
+                editor.system_reset_buffer_text(&url, ctx);
             }
         });
     }
@@ -578,6 +580,12 @@ impl BrowserPanelView {
             })
             .build()
             .finish();
+        // The editor fills any height it is given; a column offers it only its content's.
+        let address_field = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_child(address)
+            .finish();
 
         let row = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -604,7 +612,11 @@ impl BrowserPanelView {
                 appearance,
             ))
             .with_child(
-                Shrinkable::new(1., Container::new(address).with_margin_left(4.).finish()).finish(),
+                Shrinkable::new(
+                    1.,
+                    Container::new(address_field).with_margin_left(4.).finish(),
+                )
+                .finish(),
             )
             .with_child(Self::render_status_dot(status, appearance))
             .with_child(self.header_icon_button(

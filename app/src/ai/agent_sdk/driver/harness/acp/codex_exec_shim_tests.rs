@@ -280,7 +280,7 @@ fn builds_exec_and_resume_arguments() {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
     };
-    let first = to_strings(codex_args(&config, Path::new("/work"), None, "-do it"));
+    let first = to_strings(codex_args(&config, Path::new("/work"), None, &[], "-do it"));
     assert_eq!(
         first,
         [
@@ -310,6 +310,7 @@ fn builds_exec_and_resume_arguments() {
         &read_only,
         Path::new("/work"),
         Some("thread-1"),
+        &[],
         "next",
     ));
     assert_eq!(
@@ -784,7 +785,7 @@ fn passes_the_reasoning_effort_as_a_config_override() {
         model: Some("gpt-6-luna".to_owned()),
         reasoning_effort: Some("high".to_owned()),
     };
-    let args: Vec<String> = codex_args(&config, Path::new("/work"), None, "hi")
+    let args: Vec<String> = codex_args(&config, Path::new("/work"), None, &[], "hi")
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
@@ -794,4 +795,87 @@ fn passes_the_reasoning_effort_as_a_config_override() {
         args[model + 2..model + 4],
         ["-c", "model_reasoning_effort=\"high\""]
     );
+}
+
+#[test]
+fn passes_stdio_mcp_servers_as_config_overrides() {
+    let config = CodexExecConfig {
+        codex_program: PathBuf::from("codex"),
+        sandbox: CodexSandbox::default(),
+        model: None,
+        reasoning_effort: None,
+    };
+    let command = r#"/Applications/Lazy "Terminal".app/lt's"#;
+    let servers = stdio_mcp_servers(Some(&json!([
+        { "name": "other", "command": command, "args": ["panels-mcp"], "env": [] },
+    ])));
+
+    let args: Vec<String> = codex_args(&config, Path::new("/work"), None, &servers, "hi")
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+
+    let cwd_flag = args.iter().position(|arg| arg == "-C").unwrap();
+    assert_eq!(args[cwd_flag - 4], "-c");
+    assert_eq!(args[cwd_flag - 2], "-c");
+    let parsed = |arg: &str, key: &str| -> toml_edit::Value {
+        arg.strip_prefix(key).unwrap().parse().unwrap()
+    };
+    let rendered_command = parsed(&args[cwd_flag - 3], "mcp_servers.other.command=");
+    assert_eq!(rendered_command.as_str(), Some(command));
+    let rendered_args = parsed(&args[cwd_flag - 1], "mcp_servers.other.args=");
+    let rendered_args: Vec<_> = rendered_args
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|arg| arg.as_str())
+        .collect();
+    assert_eq!(rendered_args, ["panels-mcp"]);
+    assert!(!args.iter().any(|arg| arg.contains("approval_mode")));
+}
+
+#[test]
+fn approves_the_browser_tools_but_not_editing_notes() {
+    let config = CodexExecConfig {
+        codex_program: PathBuf::from("codex"),
+        sandbox: CodexSandbox::default(),
+        model: None,
+        reasoning_effort: None,
+    };
+    let servers = stdio_mcp_servers(Some(&json!([
+        { "name": panels_mcp::SERVER_NAME, "command": "lt", "args": ["panels-mcp"], "env": [] },
+    ])));
+    let approvals: Vec<_> = codex_args(&config, Path::new("/work"), None, &servers, "hi")
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .filter(|arg| arg.contains("approval_mode"))
+        .collect();
+    assert_eq!(
+        approvals,
+        ["browser_open", "browser_click", "browser_type"].map(|tool| format!(
+            "mcp_servers.lazy-terminal-panels.tools.{tool}.approval_mode=\"approve\""
+        ))
+    );
+}
+
+#[test]
+fn ignores_mcp_servers_codex_cannot_run() {
+    let servers = stdio_mcp_servers(Some(&json!([
+        { "type": "http", "name": "remote", "url": "https://example.com", "headers": [] },
+        { "name": "bad.name", "command": "x", "args": [] },
+        { "name": "", "command": "x", "args": [] },
+        { "name": "no-command", "args": [] },
+        { "name": "bad-args", "command": "x", "args": [1] },
+        "not an object",
+        { "name": "ok_1", "command": "x", "args": [] },
+    ])));
+    assert_eq!(
+        servers,
+        [StdioMcpServer {
+            name: "ok_1".to_owned(),
+            command: "x".to_owned(),
+            args: Vec::new(),
+        }]
+    );
+    assert!(stdio_mcp_servers(None).is_empty());
 }

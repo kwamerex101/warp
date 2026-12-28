@@ -92,3 +92,49 @@ fn load_if_changed_loads_when_nothing_is_known() {
             .is_none()
     );
 }
+
+#[test]
+fn append_separates_entries_with_newlines() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    store.append("first").unwrap();
+    assert_eq!(store.load().unwrap().text, "first\n");
+
+    store.save("no newline").unwrap();
+    store.append("second\n").unwrap();
+    assert_eq!(store.load().unwrap().text, "no newline\nsecond\n");
+
+    let stamp = store.append("third").unwrap();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.text, "no newline\nsecond\nthird\n");
+    assert_eq!(loaded.stamp, stamp);
+}
+
+#[test]
+fn replace_once_replaces_a_unique_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    store.save("one two three").unwrap();
+    store.replace_once("two ", "").unwrap();
+    assert_eq!(store.load().unwrap().text, "one three");
+}
+
+#[test]
+fn replace_once_refuses_empty_missing_and_repeated_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    store.save("a b a").unwrap();
+    assert!(matches!(
+        store.replace_once("", "x"),
+        Err(ReplaceError::Empty)
+    ));
+    assert!(matches!(
+        store.replace_once("z", "x"),
+        Err(ReplaceError::NotFound)
+    ));
+    assert!(matches!(
+        store.replace_once("a", "x"),
+        Err(ReplaceError::Ambiguous(2))
+    ));
+    assert_eq!(store.load().unwrap().text, "a b a");
+}

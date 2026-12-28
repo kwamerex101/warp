@@ -929,6 +929,8 @@ fn run_worker_command(worker: &warp_cli::WorkerCommand) -> Result<()> {
         #[cfg(not(target_family = "wasm"))]
         warp_cli::WorkerCommand::PhoneMcp(args) => run_phone_mcp(args),
         #[cfg(not(target_family = "wasm"))]
+        warp_cli::WorkerCommand::PanelsMcp(args) => run_panels_mcp(args),
+        #[cfg(not(target_family = "wasm"))]
         warp_cli::WorkerCommand::RipgrepSearch {
             parent,
             ignore_case,
@@ -1032,6 +1034,38 @@ fn run_phone_mcp(args: &warp_cli::phone_mcp::PhoneMcpArgs) -> Result<()> {
             .runs_dir
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().join("lazy-terminal-phone-runs")),
+    })
+}
+
+/// Serves the browser and notes panels to an external agent over MCP on stdin/stdout.
+#[cfg(not(target_family = "wasm"))]
+fn run_panels_mcp(args: &warp_cli::panels_mcp::PanelsMcpArgs) -> Result<()> {
+    if !FeatureFlag::LocalOnlyNoAccount.is_enabled() {
+        return Err(anyhow!(
+            "The panels MCP server is not enabled in this build"
+        ));
+    }
+    // Stdout is the protocol channel, so log to stderr. No crash reporting, no initialize_app.
+    warp_logging::init(warp_logging::LogConfig {
+        frontend: LogFrontend::Cli,
+        log_destination: Some(LogDestination::Stderr),
+        ..Default::default()
+    })?;
+    let notes_path = args
+        .notes_path
+        .clone()
+        .or_else(panels_mcp::notes::NotesStore::default_path)
+        .ok_or_else(|| anyhow!("Couldn't find your home directory to keep the notes in"))?;
+    let app_bundle = std::env::current_exe().ok().and_then(|exe| {
+        exe.ancestors()
+            .find(|ancestor| ancestor.extension().is_some_and(|ext| ext == "app"))
+            .map(std::path::Path::to_path_buf)
+    });
+    panels_mcp::run_stdio(panels_mcp::PanelsMcpConfig {
+        notes_path,
+        cdp_port: args.cdp_port,
+        url_scheme: ChannelState::url_scheme().to_owned(),
+        app_bundle,
     })
 }
 

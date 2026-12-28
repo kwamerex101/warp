@@ -277,20 +277,98 @@ fn launch_url_never_forwards_flag_like_values() {
 fn connect_toast_names_agents() {
     assert_eq!(
         connect_toast(&[Ok("Claude Code"), Ok("Codex")]),
-        "Browser tool added for Claude Code and Codex. Restart running agents to use it."
+        "Browser and notes tools added for Claude Code and Codex. Restart running agents to use them."
     );
     assert_eq!(
         connect_toast(&[Err("boom".to_owned())]),
-        "Couldn't add the browser tool: boom"
+        "Couldn't add the browser and notes tools: boom"
     );
     assert_eq!(
         connect_toast(&[Ok("Codex"), Err("boom".to_owned())]),
-        "Browser tool added for Codex. Restart running agents to use it. (but Couldn't add the browser tool: boom)"
+        "Browser and notes tools added for Codex. Restart running agents to use them. (but Couldn't add the browser and notes tools: boom)"
     );
     assert_eq!(
         connect_toast(&[]),
         "Claude Code and Codex weren't found on this Mac"
     );
+}
+
+#[test]
+fn disconnect_toast_names_agents() {
+    assert_eq!(
+        disconnect_toast(&[Ok("Codex")]),
+        "Browser and notes tools removed for Codex."
+    );
+    assert_eq!(
+        disconnect_toast(&[Err("boom".to_owned())]),
+        "Couldn't remove the browser and notes tools: boom"
+    );
+}
+
+#[test]
+fn an_agent_succeeds_only_when_both_servers_do() {
+    let err = |message: &str| Err(message.to_owned());
+    assert_eq!(
+        merge_agent_results(
+            vec![Ok("Claude Code"), Ok("Codex")],
+            vec![Ok("Claude Code"), err("notes")]
+        ),
+        vec![Ok("Claude Code"), err("notes")]
+    );
+    assert_eq!(
+        merge_agent_results(vec![err("browser")], vec![err("notes")]),
+        vec![err("browser")]
+    );
+}
+
+#[test]
+fn an_agent_is_connected_only_with_both_servers() {
+    let status = |claude, codex| AgentStatus { claude, codex };
+    assert_eq!(
+        merge_agent_status(
+            status(Some(true), Some(true)),
+            status(Some(true), Some(false))
+        ),
+        status(Some(true), Some(false))
+    );
+    assert_eq!(
+        merge_agent_status(status(None, Some(false)), status(None, Some(true))),
+        status(None, Some(false))
+    );
+}
+
+#[test]
+fn navigation_waits_for_a_page() {
+    for (has_page, status, plan) in [
+        (true, BrowserStatus::Live, NavigationPlan::Send),
+        (false, BrowserStatus::Starting, NavigationPlan::Queue),
+        (false, BrowserStatus::Live, NavigationPlan::Queue),
+        (false, BrowserStatus::Idle, NavigationPlan::QueueAndStart),
+        (
+            false,
+            BrowserStatus::Error("boom".to_owned()),
+            NavigationPlan::QueueAndStart,
+        ),
+    ] {
+        assert_eq!(navigation_plan(has_page, &status), plan, "{status:?}");
+    }
+}
+
+#[test]
+fn only_device_pixel_sized_frames_are_stray() {
+    let viewport = |scale| {
+        Some(Viewport {
+            width: 797,
+            height: 975,
+            scale,
+        })
+    };
+    assert!(is_stray_scaled_frame(&meta(1594., 1950.), viewport(2.)));
+    assert!(!is_stray_scaled_frame(&meta(797., 975.), viewport(2.)));
+    assert!(!is_stray_scaled_frame(&meta(797., 975.), viewport(1.)));
+    assert!(!is_stray_scaled_frame(&meta(390., 844.), viewport(2.)));
+    assert!(!is_stray_scaled_frame(&meta(1594., 975.), viewport(2.)));
+    assert!(!is_stray_scaled_frame(&meta(1594., 1950.), None));
 }
 
 #[test]

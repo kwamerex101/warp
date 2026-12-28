@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use server::PhoneMcpServer;
-pub use stdio::run_stdio;
+pub use stdio::{run_stdio, serve_stdio};
 
 /// The name the server introduces itself by.
 pub const SERVER_NAME: &str = "lazy-terminal-phone";
