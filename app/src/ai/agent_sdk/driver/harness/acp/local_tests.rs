@@ -212,6 +212,15 @@ enum Script {
 
 /// A minimal ACP agent served over the in-memory stream.
 fn scripted_agent(script: Script, prompts_seen: Arc<Mutex<Vec<Value>>>) -> InProcessAgent {
+    recording_agent(script, prompts_seen, Arc::default())
+}
+
+/// [`scripted_agent`] that also records each `session/new`'s params.
+fn recording_agent(
+    script: Script,
+    prompts_seen: Arc<Mutex<Vec<Value>>>,
+    new_sessions_seen: Arc<Mutex<Vec<Value>>>,
+) -> InProcessAgent {
     Box::new(move |stream: DuplexStream| {
         async move {
             let (reader, writer) = tokio::io::split(stream);
@@ -235,9 +244,12 @@ fn scripted_agent(script: Script, prompts_seen: Arc<Mutex<Vec<Value>>>) -> InPro
                             },
                         })]
                     }
-                    Some("session/new") => vec![json!({
-                        "jsonrpc": "2.0", "id": id, "result": { "sessionId": SESSION },
-                    })],
+                    Some("session/new") => {
+                        new_sessions_seen.lock().push(message["params"].clone());
+                        vec![json!({
+                            "jsonrpc": "2.0", "id": id, "result": { "sessionId": SESSION },
+                        })]
+                    }
                     Some("session/prompt") => {
                         prompts_seen.lock().push(message["params"].clone());
                         vec![
@@ -408,4 +420,46 @@ fn an_unavailable_agent_fails_the_opening_turn_with_its_message() {
         )]
     );
     assert!(released.load(Ordering::SeqCst), "the sinks are released");
+}
+
+#[test]
+fn the_handshake_offers_its_mcp_servers_to_the_new_session() {
+    let new_sessions = Arc::new(Mutex::new(Vec::new()));
+    let background = Arc::new(Background::new(1, |_| "acp-local-test".to_string()));
+    let agent = connect_in_process(
+        recording_agent(Script::Answer, Arc::default(), new_sessions.clone()),
+        &background,
+    );
+    let (connection, _notifications) =
+        AcpConnection::new(agent.reader, agent.writer, rejecting_handler(), &background);
+    let attachments = AttachmentResolver::new(
+        Arc::new(MockAIClient::new()),
+        Arc::new(http_client::Client::new()),
+        None,
+        std::env::temp_dir().join("acp-local-session-test"),
+    );
+
+    block_on(handshake(
+        &connection,
+        &std::env::temp_dir(),
+        &attachments,
+        None,
+        vec![McpServer::Stdio {
+            name: "panels".to_owned(),
+            command: "/bin/panels".to_owned(),
+            args: vec!["panels-mcp".to_owned()],
+            env: Vec::new(),
+        }],
+    ))
+    .expect("the session opens");
+
+    assert_eq!(
+        new_sessions.lock()[0]["mcpServers"],
+        json!([{
+            "name": "panels",
+            "command": "/bin/panels",
+            "args": ["panels-mcp"],
+            "env": [],
+        }])
+    );
 }

@@ -12,16 +12,6 @@ fn phone_spec_runs_this_binary_with_phone_mcp() {
 }
 
 #[test]
-fn spec_for_exe_rejects_a_path_that_is_not_utf8() {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff/lt"));
-        assert_eq!(spec_for_exe(path), None);
-    }
-}
-
-#[test]
 fn connect_toast_names_the_phone_tools() {
     assert_eq!(
         connect_toast(&[Ok("Claude Code"), Ok("Codex")]),

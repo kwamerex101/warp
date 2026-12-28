@@ -39,6 +39,17 @@ fn parses_phone_mcp_worker() {
 }
 
 #[test]
+fn parses_panels_mcp_worker() {
+    assert!(is_worker_invocation("panels-mcp"));
+    let args = Args::try_parse_from(["warp", "panels-mcp", "--notes-path", "/tmp/n.md"]).unwrap();
+    let Some(Command::Worker(WorkerCommand::PanelsMcp(args))) = args.command() else {
+        panic!("expected the panels-mcp worker, got {:?}", args.command());
+    };
+    assert_eq!(args.cdp_port, 9339);
+    assert_eq!(args.notes_path, Some("/tmp/n.md".into()));
+}
+
+#[test]
 fn parses_computer_use_mcp_worker() {
     use crate::computer_use_mcp::ComputerUseModelFamily;
 

@@ -1,7 +1,7 @@
 //! Serving the MCP server over the process's stdin and stdout.
 
 use anyhow::Context as _;
-use rmcp::ServiceExt as _;
+use rmcp::{ServerHandler, ServiceExt as _};
 use tokio::io::AsyncWrite;
 
 use crate::{PhoneMcpConfig, PhoneMcpServer};
@@ -9,31 +9,38 @@ use crate::{PhoneMcpConfig, PhoneMcpServer};
 /// Serves phone tools over MCP on stdin and stdout until the client disconnects or the process is
 /// asked to terminate.
 pub fn run_stdio(config: PhoneMcpConfig) -> anyhow::Result<()> {
+    serve_stdio(PhoneMcpServer::new(config), "phone")
+}
+
+/// Serves `server` over MCP on stdin and stdout until the client disconnects or the process is
+/// asked to terminate. `label` names the server in error and log messages.
+pub fn serve_stdio<S: ServerHandler>(server: S, label: &'static str) -> anyhow::Result<()> {
     let protocol_output = protocol_output()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .context("Failed to start the phone MCP runtime")?;
-    let result = runtime.block_on(serve(config, protocol_output));
+        .with_context(|| format!("Failed to start the {label} MCP runtime"))?;
+    let result = runtime.block_on(serve(server, label, protocol_output));
     // Reading stdin blocks a runtime thread that can't be cancelled, so don't wait for it.
     runtime.shutdown_background();
     result
 }
 
-async fn serve(
-    config: PhoneMcpConfig,
+async fn serve<S: ServerHandler>(
+    server: S,
+    label: &'static str,
     output: impl AsyncWrite + Send + Unpin + 'static,
 ) -> anyhow::Result<()> {
-    let running = PhoneMcpServer::new(config)
+    let running = server
         .serve((tokio::io::stdin(), output))
         .await
-        .context("Failed to initialize the phone MCP session")?;
+        .with_context(|| format!("Failed to initialize the {label} MCP session"))?;
     tokio::select! {
         quit_reason = running.waiting() => quit_reason
-            .map(|quit_reason| log::info!("Phone MCP session ended: {quit_reason:?}"))
-            .context("The phone MCP session failed"),
+            .map(|quit_reason| log::info!("The {label} MCP session ended: {quit_reason:?}"))
+            .with_context(|| format!("The {label} MCP session failed")),
         () = shutdown_signal() => {
-            log::info!("Phone MCP server received a shutdown signal");
+            log::info!("The {label} MCP server received a shutdown signal");
             Ok(())
         }
     }

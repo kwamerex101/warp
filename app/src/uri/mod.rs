@@ -942,6 +942,64 @@ fn parse_auto_handoff_trigger(url: &Url) -> AutoCloudHandoffTrigger {
     }
 }
 
+/// The page an `open_browser_panel` link asks for. Any web page can open a custom scheme, so only
+/// `http`, `https` and bare hosts such as `localhost:3000` are accepted.
+fn parse_browser_panel_url(url: &Url) -> Result<String> {
+    let target = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "url").then(|| value.into_owned()))
+        .ok_or_else(|| anyhow!("open_browser_panel needs a url"))?;
+    ensure!(
+        !target.is_empty() && !target.contains(|c: char| c.is_whitespace() || c.is_control()),
+        "open_browser_panel url is empty or contains whitespace"
+    );
+    let has_scheme = target.split_once("://").is_some_and(|(scheme, _)| {
+        scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    });
+    if has_scheme {
+        let parsed = Url::parse(&target)?;
+        ensure!(
+            matches!(parsed.scheme(), "http" | "https"),
+            "open_browser_panel only opens http and https pages"
+        );
+        return Ok(target);
+    }
+
+    let authority = target
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or_default();
+    let (host, port) = match authority.rsplit_once(':') {
+        // A colon inside an IPv6 literal is not a port separator.
+        Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+        Some(_) | None => (authority, None),
+    };
+    // `javascript:`, `data:`, `file:` and the like have no numeric port.
+    let is_port = |port: &str| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    let is_opaque_scheme = |host: &str| {
+        [
+            "about",
+            "chrome",
+            "data",
+            "file",
+            "javascript",
+            "view-source",
+        ]
+        .iter()
+        .any(|scheme| host.eq_ignore_ascii_case(scheme))
+    };
+    ensure!(
+        !host.is_empty()
+            && !authority.contains('@')
+            && port.is_none_or(|port| is_port(port) && !is_opaque_scheme(host)),
+        "open_browser_panel url is not a web address"
+    );
+    Url::parse(&format!("http://{target}"))?;
+    Ok(target)
+}
+
 #[derive(Debug)]
 enum Action {
     NewTab,
@@ -961,6 +1019,9 @@ enum Action {
     FocusCloudMode,
     AutoHandoffToCloud {
         trigger: AutoCloudHandoffTrigger,
+    },
+    OpenBrowserPanel {
+        url: String,
     },
 }
 
@@ -989,6 +1050,9 @@ impl Action {
             "/focus_cloud_mode" => Ok(Self::FocusCloudMode),
             "/auto_handoff_to_cloud" | "/auto-handoff-to-cloud" => Ok(Self::AutoHandoffToCloud {
                 trigger: parse_auto_handoff_trigger(url),
+            }),
+            "/open_browser_panel" => Ok(Self::OpenBrowserPanel {
+                url: parse_browser_panel_url(url)?,
             }),
             _ => Err(anyhow!(
                 "Received \"action\" intent with unexpected action: {}",
@@ -1220,6 +1284,26 @@ impl Action {
             Action::AutoHandoffToCloud { trigger } => {
                 trigger_auto_handoff_to_cloud(*trigger, ctx);
             }
+            Action::OpenBrowserPanel { url: target } => {
+                let window_id =
+                    primary_window_id.or_else(|| Some(open_new_window_get_handles(None, ctx).0));
+
+                let Some(window_id) = window_id else {
+                    log::warn!("unable to determine window for open browser panel action");
+                    return;
+                };
+
+                let Some(workspace) = WorkspaceRegistry::as_ref(ctx).get(window_id, ctx) else {
+                    log::warn!(
+                        "no workspace found in window {window_id} for open browser panel action"
+                    );
+                    return;
+                };
+
+                workspace.update(ctx, |workspace, ctx| {
+                    workspace.open_in_browser_panel(target, ctx);
+                });
+            }
         }
     }
 
@@ -1241,7 +1325,8 @@ impl Action {
                 title: "New tab created".to_owned(),
                 description: "Go to Warp to see your new tab.".to_owned(),
             }),
-            Self::NewWindow => W::Nothing,
+            // Agents open pages while the user works elsewhere, so focus stays put.
+            Self::NewWindow | Self::OpenBrowserPanel { .. } => W::Nothing,
         }
     }
 }

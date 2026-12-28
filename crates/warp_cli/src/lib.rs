@@ -35,6 +35,7 @@ pub mod local_control;
 pub mod mcp;
 pub mod memory_store;
 pub mod model;
+pub mod panels_mcp;
 pub mod phone_mcp;
 pub mod provider;
 pub mod runner;
@@ -546,6 +547,12 @@ pub enum WorkerCommand {
     #[cfg(not(target_family = "wasm"))]
     #[clap(hide = true)]
     PhoneMcp(phone_mcp::PhoneMcpArgs),
+
+    /// Serve Browser and Notes side panel tools to an external agent harness over MCP on
+    /// stdin/stdout.
+    #[cfg(not(target_family = "wasm"))]
+    #[clap(hide = true)]
+    PanelsMcp(panels_mcp::PanelsMcpArgs),
 
     /// Run a headless ripgrep search worker.
     #[cfg(not(target_family = "wasm"))]

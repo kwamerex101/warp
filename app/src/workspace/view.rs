@@ -10082,6 +10082,26 @@ impl Workspace {
         let _ = ctx;
     }
 
+    /// Shows the browser panel on the active tab, if it isn't already, and loads `url` in it.
+    pub fn open_in_browser_panel(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
+        if !HeaderToolbarItemKind::is_browser_supported() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let pane_group = self.active_tab_pane_group().as_ref(ctx);
+            let is_showing = pane_group.right_panel_open
+                && pane_group.right_panel_mode == RightPanelMode::Browser;
+            // Navigating first makes a cold Chrome start on `url` instead of the remembered page.
+            browser::model_handle(ctx).update(ctx, |model, ctx| model.navigate(url, ctx));
+            if !is_showing {
+                self.toggle_mode_panel(RightPanelMode::Browser, ctx);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (url, ctx);
+    }
+
     /// Runs a browser command from the command palette. The panel owns the browser's toasts, so
     /// it has to exist first.
     fn run_browser_command(&mut self, action: &WorkspaceAction, ctx: &mut ViewContext<Self>) {

@@ -21,6 +21,19 @@ pub struct NotesFile {
     pub stamp: FileStamp,
 }
 
+/// Why [`NotesStore::replace_once`] left the file as it was.
+#[derive(Debug, thiserror::Error)]
+pub enum ReplaceError {
+    #[error("the text to replace is empty")]
+    Empty,
+    #[error("the text to replace is not in the notes")]
+    NotFound,
+    #[error("the text to replace appears {0} times in the notes")]
+    Ambiguous(usize),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
 #[derive(Clone, Debug)]
 pub struct NotesStore {
     path: PathBuf,
@@ -83,8 +96,34 @@ impl NotesStore {
         temp.persist(&self.path).map_err(|err| err.error)?;
         self.stamp()
     }
+
+    /// Adds `text` to the end of the file on its own line, ending the file with a newline.
+    pub fn append(&self, text: &str) -> io::Result<FileStamp> {
+        let mut notes = self.load()?.text;
+        if !notes.is_empty() && !notes.ends_with('\n') {
+            notes.push('\n');
+        }
+        notes.push_str(text);
+        if !notes.ends_with('\n') {
+            notes.push('\n');
+        }
+        self.save(&notes)
+    }
+
+    /// Replaces the only occurrence of `old` with `new`.
+    pub fn replace_once(&self, old: &str, new: &str) -> Result<FileStamp, ReplaceError> {
+        if old.is_empty() {
+            return Err(ReplaceError::Empty);
+        }
+        let notes = self.load()?.text;
+        match notes.matches(old).count() {
+            0 => Err(ReplaceError::NotFound),
+            1 => Ok(self.save(&notes.replacen(old, new, 1))?),
+            count => Err(ReplaceError::Ambiguous(count)),
+        }
+    }
 }
 
 #[cfg(test)]
-#[path = "store_tests.rs"]
+#[path = "notes_tests.rs"]
 mod tests;

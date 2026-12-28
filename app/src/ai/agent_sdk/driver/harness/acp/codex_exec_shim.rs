@@ -22,6 +22,7 @@ use futures::channel::mpsc;
 use futures::future::{self, BoxFuture};
 use futures::io::{AsyncBufReadExt as _, AsyncRead, BufReader as FuturesBufReader};
 use futures::{FutureExt, SinkExt as _, StreamExt as _, pin_mut, select_biased};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader, DuplexStream};
 use uuid::Uuid;
@@ -175,8 +176,17 @@ enum Outbound {
     },
 }
 
+/// A stdio MCP server the client asked the session's agent to run.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct StdioMcpServer {
+    name: String,
+    command: String,
+    args: Vec<String>,
+}
+
 struct Session {
     cwd: PathBuf,
+    mcp_servers: Vec<StdioMcpServer>,
     /// The Codex thread, once the session's first prompt has started one.
     thread_id: Option<String>,
     /// How many prompts the session has run, to keep tool call ids unique across turns.
@@ -310,6 +320,7 @@ impl<W: AsyncWrite + Unpin> Agent<W> {
             session_id.clone(),
             Session {
                 cwd,
+                mcp_servers: stdio_mcp_servers(params.get("mcpServers")),
                 thread_id: None,
                 turns: 0,
             },
@@ -344,6 +355,7 @@ impl<W: AsyncWrite + Unpin> Agent<W> {
             &self.config,
             &session.cwd,
             session.thread_id.as_deref(),
+            &session.mcp_servers,
             &prompt,
         );
         let mut command = Command::new_with_process_group(&self.config.codex_program);
@@ -514,12 +526,49 @@ fn prompt_text(prompt: Option<&Value>) -> Result<String, RpcFailure> {
     Ok(text)
 }
 
+/// The servers of `session/new`'s `mcpServers` that Codex can be told to run. Remote and malformed
+/// entries are left out, as are names that would not be a bare TOML key.
+fn stdio_mcp_servers(servers: Option<&Value>) -> Vec<StdioMcpServer> {
+    servers
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|server| match StdioMcpServer::deserialize(server) {
+            Ok(server)
+                if !server.name.is_empty()
+                    && server
+                        .name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) =>
+            {
+                Some(server)
+            }
+            Ok(server) => {
+                log::debug!(
+                    "Ignoring MCP server with an unusable name: {:?}",
+                    server.name
+                );
+                None
+            }
+            Err(error) => {
+                log::debug!("Ignoring an MCP server that is not a stdio one: {error}");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Panel tools Codex would otherwise refuse, since nobody can approve them in `exec`. Changing the
+/// user's existing notes is deliberately left out.
+const APPROVED_PANEL_TOOLS: [&str; 3] = ["browser_open", "browser_click", "browser_type"];
+
 /// The `codex` arguments for one prompt: a new thread, or a resumed one when `thread_id` is
 /// known. `exec`'s own options precede `resume`, which does not take `-s` or `-C` itself.
 fn codex_args(
     config: &CodexExecConfig,
     cwd: &Path,
     thread_id: Option<&str>,
+    mcp_servers: &[StdioMcpServer],
     prompt: &str,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
@@ -539,6 +588,23 @@ fn codex_args(
     if let Some(effort) = &config.reasoning_effort {
         args.push("-c".into());
         args.push(format!("model_reasoning_effort=\"{effort}\"").into());
+    }
+    for server in mcp_servers {
+        let name = &server.name;
+        let command = toml_edit::Value::from(server.command.as_str());
+        let server_args = toml_edit::Value::Array(server.args.iter().map(String::as_str).collect());
+        args.push("-c".into());
+        args.push(format!("mcp_servers.{name}.command={command}").into());
+        args.push("-c".into());
+        args.push(format!("mcp_servers.{name}.args={server_args}").into());
+        if name == panels_mcp::SERVER_NAME {
+            for tool in APPROVED_PANEL_TOOLS {
+                args.push("-c".into());
+                args.push(
+                    format!("mcp_servers.{name}.tools.{tool}.approval_mode=\"approve\"").into(),
+                );
+            }
+        }
     }
     args.push("-C".into());
     args.push(cwd.into());

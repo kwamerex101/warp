@@ -88,13 +88,16 @@ click, reload) and be able to take over at any time.
   `Page.getNavigationHistory` + `Page.navigateToHistoryEntry`. The address bar updates from
   `Page.frameNavigated` and `Page.navigatedWithinDocument` (main frame only), including when an
   agent navigates.
-- Typing a bare host like `localhost:3000` in the address bar prepends `http://`; other input
-  without a scheme gets `https://`.
+- Address bar input without a scheme: loopback hosts get `http://`; a dotted host, bracketed IPv6,
+  a host with a port or a host followed by `/` gets `https://`; anything else (including anything
+  with a space) is a DuckDuckGo search, because it only asks the user to solve a puzzle, where other engines block headless Chrome or serve it junk.
+  An address entered before a page is attached is sent once it is, starting Chrome if needed.
 - Screenshot to chat: `Page.captureScreenshot { format: "png" }`, then the same insert path the
   iMirror screenshot uses.
 
 ### Agent connection
-- "Connect agents" button in the panel header menu:
+- "Connect agents" button in the panel header menu registers both the browser tool below and the
+  app's notes tool; an agent counts as connected only when it has both:
   - Claude: `claude mcp add --scope user warposs-browser -- npx -y chrome-devtools-mcp@latest
     --browser-url=http://127.0.0.1:9339`
   - Codex: add to `$CODEX_HOME/config.toml`:
@@ -104,7 +107,7 @@ click, reload) and be able to take over at any time.
     to `config.toml.bak-warposs` first).
   - Each agent is only touched if its CLI is installed. Show a toast with the result per agent.
 - "Disconnect agents": `claude mcp remove --scope user warposs-browser` and remove the
-  `[mcp_servers.warposs-browser]` table from Codex's config.
+  `[mcp_servers.warposs-browser]` table from Codex's config, then the same for the notes tool.
 - State shown in the menu ("Agents connected" / "Connect agents") by checking
   `claude mcp get warposs-browser` (exit code) and the presence of the Codex table.
 - Agents already running must restart to pick up the tool; the success toast says so.
@@ -162,8 +165,11 @@ click, reload) and be able to take over at any time.
   workspace dependency).
 - **Frames.** Decode JPEG off the main thread; keep only the newest decoded frame and drop older
   ones when behind. After starting the screencast (and after each resize), take one
-  `Page.captureScreenshot` so a static page still shows immediately. Display through the same
-  custom image asset path iMirror uses. Transport: `async-tungstenite` directly to
+  `Page.captureScreenshot` so a static page still shows immediately. On HiDPI screens the
+  screencast delivers only 1x frames, so another still replaces the picture once frames have been
+  quiet for 250 ms. A still older than the latest screencast frame is dropped, as is a screencast
+  frame whose metadata reports viewport times scale (a by-product of capturing) instead of CSS
+  pixels. Display through the same custom image asset path iMirror uses. Transport: `async-tungstenite` directly to
   `ws://127.0.0.1:9339/...` (no proxy layer), run the way `imirror/client.rs` runs async work.
 - **Coordinates during resize.** Drop mouse input while the latest frame's metadata size differs
   from the requested viewport (it settles within the debounce); otherwise map panel points to page

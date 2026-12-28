@@ -10038,6 +10038,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "panels_mcp"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "async-tungstenite",
+ "command",
+ "dirs 6.0.0",
+ "futures",
+ "phone_mcp",
+ "reqwest",
+ "rmcp",
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.17",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15591,6 +15612,7 @@ dependencies = [
  "ordered-float 3.9.2",
  "os_info",
  "palette 0.6.1",
+ "panels_mcp",
  "parking_lot",
  "pathfinder_color",
  "pathfinder_geometry",

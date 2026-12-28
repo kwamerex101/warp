@@ -62,7 +62,39 @@ fn empty_is_none() {
     assert_eq!(normalize_address("   "), None);
 }
 
+fn search(query: &str) -> Option<String> {
+    Some(format!("https://duckduckgo.com/?q={query}"))
+}
+
 #[test]
-fn spaced_text_without_dot_is_none() {
-    assert_eq!(normalize_address("how do i center a div"), None);
+fn words_and_phrases_are_searched() {
+    for (input, query) in [
+        ("google", "google"),
+        ("how do i center a div", "how+do+i+center+a+div"),
+        ("what is node.js", "what+is+node.js"),
+        ("c++ & rust?", "c%2B%2B+%26+rust%3F"),
+        ("user@example.com", "user%40example.com"),
+        (".hidden", ".hidden"),
+        ("define:word", "define%3Aword"),
+    ] {
+        assert_eq!(normalize_address(input), search(query), "{input}");
+    }
+}
+
+#[test]
+fn hosts_are_addresses() {
+    for input in [
+        "myserver:8080",
+        "intranet/",
+        "[2001:db8::1]",
+        "[2001:db8::1]:8080/x",
+        "example.com?q=1",
+        "3.14",
+    ] {
+        assert_eq!(
+            normalize_address(input),
+            Some(format!("https://{input}")),
+            "{input}"
+        );
+    }
 }
